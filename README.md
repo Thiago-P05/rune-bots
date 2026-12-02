@@ -42,6 +42,20 @@ a memory and scheduled routines. It is a thin layer: no second agent runtime, no
 Read the full guide in [`bots/README.md`](bots/README.md), including the settings panel, memory model, privacy and
 compatibility. The Spanish version is [`bots/README.es.md`](bots/README.es.md).
 
+## Updating
+
+Rune updates the app, not its plugins: a plugin is a folder the host reads at startup. A new release is installed by
+replacing the `bots` folder and reloading (**Settings › Extensions › Plugins › Bots › Reload**). Memory and agent files
+live under `%USERPROFILE%\.config\opencode`, outside the plugin, so they survive. From a checkout:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File dev/update.ps1 -Check
+powershell -ExecutionPolicy Bypass -File dev/update.ps1
+```
+
+It downloads the latest release, backs up the installed folder, replaces it and prints the reload step. Details:
+[Updating](bots/README.md#updating).
+
 ## Repository layout
 
 | Path | What it is |

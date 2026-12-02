@@ -40,6 +40,27 @@ memoria y rutinas programadas.
 
 ![Panel de ajustes](docs/images/profile.png)
 
+## Actualización
+
+Rune actualiza **la app**, no los plugins: el host lee la carpeta al arrancar, así que una versión nueva de Bots se
+instala reemplazando esa carpeta. La memoria y los agentes viven en `%USERPROFILE%\.config\opencode`, fuera del plugin,
+y sobreviven a la actualización.
+
+1. Mira la última [release](https://github.com/anak1n-twelf/rune-bots/releases).
+2. Sustituye la carpeta `bots` por la del nuevo `bots-<version>.zip`.
+3. Recarga: **Settings › Extensions › Plugins › Bots › Reload**, o reinicia Rune.
+
+O usa el actualizador desde un checkout:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File dev/update.ps1 -Check
+powershell -ExecutionPolicy Bypass -File dev/update.ps1
+```
+
+Descarga la última release, guarda una copia en `%APPDATA%\rune-opencode\plugin-backups`, reemplaza `plugins\bots` e
+indica el paso de recarga. Se niega a reemplazar un junction: ese checkout se actualiza con git. La lista de Extensions
+muestra la versión instalada.
+
 ## Cómo funciona la memoria
 
 El bot escribe un comentario HTML oculto al final de su respuesta:

@@ -92,11 +92,38 @@ metal, flat and fuzzy materials, and the animation pauses when the window loses 
 
 1. Copy the `bots` folder into your Rune plugins folder, **or** start Rune with `--plugin-dir` pointing at the folder
    that contains `bots/`. Use one of the two methods, never both.
+   - Official Rune: `%APPDATA%\rune-opencode\plugins\bots`.
+   - Fork / dev: the folder you passed to `--plugin-dir`.
 2. Restart Rune.
 3. Open **Settings › Bots** to add your first bot, or adopt one of your existing agents.
 4. Pick a **main bot**: only it can read and change the others through the `bots_*` tools.
 
 Do not copy the plugin into the app's installation directory; the updater will replace it.
+
+## Updating
+
+Rune updates **the app**, not its plugins. A plugin is a folder the host reads at startup, so a new Bots release means
+replacing that folder; nothing polls GitHub for you.
+
+1. Check the latest [release](https://github.com/anak1n-twelf/rune-bots/releases).
+2. Replace the `bots` folder with the `bots` folder from the new `bots-<version>.zip`.
+3. Reload: **Settings › Extensions › Plugins › Bots › Reload**, or restart Rune.
+
+Bot memory and agent files live under `%USERPROFILE%\.config\opencode`, outside the plugin folder, so they survive an
+update. Keeping a copy of the old folder is still a good idea.
+
+Or run the updater from a checkout:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File dev/update.ps1 -Check
+powershell -ExecutionPolicy Bypass -File dev/update.ps1
+```
+
+It downloads the latest release asset, backs up the installed folder to `%APPDATA%\rune-opencode\plugin-backups`,
+replaces `plugins\bots`, and prints the reload step. It refuses to replace a junction; update that checkout with git.
+
+Git users: `git pull` in the repo and reload. The Extensions list shows the installed version, so you can compare it
+with the latest release.
 
 ## Using the bots
 
