@@ -1,0 +1,12 @@
+id = "bots"
+name = "Bots"
+version = "0.1.0"
+contract = "1.13"
+description = "Persistent bots built on OpenCode agents: one continuous chat, avatars, routines and memory."
+os = ["windows"]
+
+[[stores]]
+name = "bots"
+
+[[stores]]
+name = "prefs"

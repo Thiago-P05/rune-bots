@@ -1,0 +1,34 @@
+# Changelog
+
+## 0.1.0 — 2026-12-01
+
+First public release: persistent bots with one continuous chat each, animated avatars, routines, per-bot memory, sidebar tiles, a per-bot settings panel and the main bot's `bots_*` tools.
+
+### Review round 01 — security and robustness
+
+- **C1** Validate bot ids before any PowerShell file operation, confine paths to the bot's own folder and remove only known files instead of a recursive delete.
+- **C2** Create a replacement routine before deleting the old one, so a failed create no longer loses the routine; undo the new one if the delete fails.
+- **C3** Normalize incomplete bot records on load and add defensive defaults for missing `createdAt`, `avatarId` and `color` in the sidebar, panel and Settings.
+- **A2** Strip `<remember ...>` tags with or without attributes, in any case, from bot-to-bot replies.
+- **A3** Reject `bots_ask` calls from sessions that are not bots.
+- **A6** Remove a bot's routines when the bot is deleted.
+- **A7** Ask for confirmation before deleting a routine.
+- **A8 / M8** Quote the model in the agent frontmatter and keep bot names on one line, so values cannot inject new fields into the prompt.
+- **A9** Check for collisions with existing OpenCode agents before creating a bot.
+- **M1** Serialize file writes so startup, saves and main-bot changes cannot interleave.
+- **M2** Pause the 12 Hz avatar animation while the window does not have focus.
+- **M4** Mark the selected avatar with a visible border and report it as selected to assistive technology.
+- **M5** Use a localized separator in routine and activity details.
+- **B1 / B2** Declare Windows-only support in the manifest and add a user README and this changelog.
+
+### Review round 02 — invisible memory
+
+- **A1** A bot now saves what it learns as a hidden HTML comment (`<!-- remember topic: fact -->`) at the end of its reply; the chat no longer shows the note. Replies that still carry the old `<remember topic="…">` tag are read, and bot-to-bot replies strip both formats.
+- **A5** Memories are learned only from the user's own messages. A reply to another bot or to a routine no longer teaches, and routines store a `[Routine: name]` marker in their prompt (hidden in the editor) so their turns are not mistaken for the user.
+- The memory help text in the panel no longer names the tag, so the feature stays invisible in the UI.
+
+### Before 0.1.0 — data and privacy
+
+- **M10** Send the memory files over stdin instead of the Windows environment, so a bot with many topics no longer stops saving its memory silently at the ~32 KB environment cap.
+- **M9** Recognise more secrets before saving a memory: Google, GitLab, npm, PyPI, Stripe and webhook keys, and short numeric secrets such as a PIN, CVV, SSN, DNI or card number.
+- **Base prompt** A bot created before bases existed (or an adopted agent without one) now inherits **Build** instead of starting at "## Your memory"; new editable bots default to Build too.
