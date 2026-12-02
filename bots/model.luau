@@ -680,6 +680,8 @@ function M.agentFrontmatter(bot: Bot, memoryDir: string): string
 	if bot.permission == "readonly" then
 		rule(lines, "edit", "*", "deny")
 		rule(lines, "shell", "*", "deny")
+		-- A subagent runs with its own permissions; without this a readonly bot could delegate edits.
+		rule(lines, "task", "*", "deny")
 	elseif bot.permission == "full" then
 		rule(lines, "edit", "*", "allow")
 		rule(lines, "shell", "*", "allow")
@@ -745,8 +747,8 @@ end
 
 local PLAN_MODE = table.concat({
 	"You are in Plan mode. Discuss the plan with the user directly in the conversation.",
-	"Do not create or update files unless the user explicitly asks you to; when they do, write plan files only under your workspace's .opencode/plan folder.",
-	"Do not modify any other files and do not ask a subagent to do so.",
+	"Do not create or update files: this bot is read-only and keeps the plan in the conversation.",
+	"Do not ask a subagent to modify files either.",
 	"If the user asks you to implement changes, tell them to switch this bot to Build.",
 }, "\n")
 

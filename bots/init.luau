@@ -761,7 +761,9 @@ return plugin.defineWindow(function(ctx)
 					due = reviewTick % 5 == 0
 				end
 				if due then
-					local messages = Chat.recent(deps, bot.sessionId :: string, 20)
+					-- 100, not 20: a long turn (many tool steps) can push the user message that started it out of a
+					-- smaller window, and then its final reply would not teach.
+					local messages = Chat.recent(deps, bot.sessionId :: string, 100)
 					local cursor = bot.memoryCursor or ""
 					local newest = cursor
 					local userTurn = false
@@ -1031,6 +1033,7 @@ return plugin.defineWindow(function(ctx)
 			end
 		end
 	end)
+
 
 	local view = View.new({
 		ctx = ctx,

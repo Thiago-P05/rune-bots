@@ -32,3 +32,9 @@ First public release: persistent bots with one continuous chat each, animated av
 - **M10** Send the memory files over stdin instead of the Windows environment, so a bot with many topics no longer stops saving its memory silently at the ~32 KB environment cap.
 - **M9** Recognise more secrets before saving a memory: Google, GitLab, npm, PyPI, Stripe and webhook keys, and short numeric secrets such as a PIN, CVV, SSN, DNI or card number.
 - **Base prompt** A bot created before bases existed (or an adopted agent without one) now inherits **Build** instead of starting at "## Your memory"; new editable bots default to Build too.
+
+### Review round 03 — independent Cursor (Grok) pass
+
+- **Memory window:** the review reads the newest 100 messages (was 20), so a long turn cannot push the user message that started it out of the window and lose the fact.
+- **Read-only and Plan:** deny the `task` tool (a subagent runs with its own permissions) and stop promising plan files that a read-only bot cannot write.
+- **File safety:** reject a bot folder or `topics/` that is a reparse point (junction) and check every file before deleting it, so a junction cannot redirect a memory wipe.
