@@ -12,7 +12,7 @@
 
 </div>
 
-![Rune Bots](docs/images/hero.svg)
+![Rune Bots](docs/images/hero.jpg)
 
 Bots convierte agentes de OpenCode en compañeros persistentes. Cada bot sigue siendo un agente de OpenCode, con su
 sesión, sus skills y sus permisos; el plugin le da nombre, avatar animado, un chat continuo, un sitio en el sidebar,
