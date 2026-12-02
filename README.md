@@ -1,46 +1,67 @@
+<div align="center">
+
 # Rune Bots
 
-Persistent bots for [OpenCode Rune](https://github.com/anomalyco/opencode-rune): each bot is an OpenCode agent with a
-name, an animated avatar, one continuous chat, its own memory and scheduled routines. A thin layer over OpenCode's
-agents, sessions and Automations; it does not add its own agent runtime or scheduler.
+**Persistent teammates for OpenCode Rune: a face, one continuous chat, invisible memory, routines and animated avatars.**
 
-> **Status: 0.1.0, Windows only.** See the plugin README for requirements and known limitations.
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/anak1n-twelf/rune-bots?label=release)](https://github.com/anak1n-twelf/rune-bots/releases/latest)
+[![Platform](https://img.shields.io/badge/platform-Windows-2ea44f)](bots/README.md#compatibility)
 
-The plugin lives in [`bots/`](bots/README.md), with its own README, changelog and license. This repository adds the
-isolated plugin checker and the manifest schema used while developing it.
+[Features](bots/README.md#feature-tour) · [Install](bots/README.md#installation) · [How memory works](bots/README.md#how-memory-works) · [Español](bots/README.es.md)
+
+</div>
+
+![Rune Bots](bots/docs/images/hero.svg)
+
+Bots turns OpenCode agents into persistent teammates. Each bot is still an OpenCode agent, with its own session,
+skills and permissions; the plugin gives it a name, an animated avatar, one continuous chat, a place in the sidebar,
+a memory and scheduled routines. It is a thin layer: no second agent runtime, no second scheduler, no database.
+
+## What you get
+
+- **One continuous chat per bot**, kept across restarts, opened from the sidebar.
+- **Invisible memory**: the bot learns from you and writes a hidden HTML comment the chat never shows.
+- **Native settings panel** for behavior, memory, team and routines.
+- **Routines** as OpenCode Automations, with a Run now button and a hidden marker that keeps their turns out of memory.
+- **23 animated avatars** with six states and five materials.
+- **A main bot** that can read and change the others through `bots_*` tools; other bots can message each other with
+  `bots_ask`.
+
+![Invisible memory](bots/docs/images/memory.svg)
 
 ## Install
 
-Copy `bots/` into your Rune plugins folder, **or** start Rune with `--plugin-dir` pointing at a folder that contains
-`bots/`. Use one of the two methods, never both, and do not copy the plugin into the app's installation directory.
-Restart Rune to load it.
+1. Copy `bots/` into your Rune plugins folder, **or** start Rune with `--plugin-dir` pointing at the folder that
+   contains it. Never both.
+2. Restart Rune. Requirements: **Windows**, **OpenCode Rune 1.13+**, **Side tabs** layout, and `"automations": true`
+   for routines.
+3. Open **Settings › Bots**, add a bot or adopt an existing agent, and pick a main bot.
 
-Requirements: Windows, OpenCode Rune 1.13 or newer, **Side tabs** layout, and `"automations": true` for routines.
+Read the full guide in [`bots/README.md`](bots/README.md), including the settings panel, memory model, privacy and
+compatibility. The Spanish version is [`bots/README.es.md`](bots/README.es.md).
 
 ## Repository layout
 
 | Path | What it is |
 | --- | --- |
-| `bots/` | The plugin: `plugin.toml`, Luau modules, locales, avatar rigs, README and changelog |
+| `bots/` | The plugin: manifest, Luau modules, locales, avatar rigs, docs and images |
 | `dev/check.ps1` | Loads a plugin in an isolated Rune instance and prints what the host logs about it |
-| `plugin.schema.json` | Schema for `plugin.toml` (editor hint; not loaded by the app) |
+| `plugin.schema.json` | Schema for `plugin.toml` (editor hint) |
 
-## Development check
+## Development
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File dev/check.ps1 -Only bots -Root "$env:TEMP\rune-bots-check"
 ```
 
-Use a different `-Root` per run. For the daily build of Rune, add
-`-Exe D:/path/to/opencode-desktop.exe`. The isolated instance replaces the OpenCode background service while it
-runs, so do not run it from inside the app you are using.
+Use a different `-Root` per run. Add `-Exe D:/path/to/opencode-desktop.exe` for the daily build. The isolated instance
+replaces the OpenCode background service while it runs, so do not run it from inside the app you are using.
 
-## Contributing
-
-Issues and pull requests are welcome; this is a hobby project and the more eyes the better. Keep changes small,
-Luau `--!strict`, and add every user-facing string to both `bots/locales/en.json` and `bots/locales/es.json`.
+There are no automated UI tests: load the plugin and look at the app. Keep changes small, Luau `--!strict`, and add
+every user-facing string to both locales.
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE). Third-party work (OpenCode base prompts, Open Bot Avatar) is listed in
+MIT. See [`LICENSE`](LICENSE). Third-party work is listed in
 [`bots/THIRD_PARTY_NOTICES.md`](bots/THIRD_PARTY_NOTICES.md).

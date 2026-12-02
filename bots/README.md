@@ -1,61 +1,177 @@
+<div align="center">
+
 # Bots for OpenCode Rune
 
-Bots turns OpenCode agents into persistent teammates: each bot has a name, an animated avatar, one continuous chat, its own memory and scheduled routines. It is a thin layer over OpenCode's agents, sessions and Automations; it does not add its own agent runtime or scheduler.
+**Persistent teammates for OpenCode Rune: a face, one continuous chat, memory that stays out of the way, and routines that run while you are not looking.**
 
-## Requirements
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![OpenCode Rune](https://img.shields.io/badge/OpenCode%20Rune-1.13%2B-6f42c1)](https://github.com/anomalyco/opencode-rune)
+[![Platform](https://img.shields.io/badge/platform-Windows-2ea44f)](#compatibility)
 
-- **Windows.** The plugin writes its files with PowerShell.
+[Feature tour](#feature-tour) · [Install](#installation) · [Using the bots](#using-the-bots) · [How memory works](#how-memory-works) · [Privacy](#privacy) · [Development](#development) · [Español](README.es.md)
+
+</div>
+
+![Rune Bots](docs/images/hero.svg)
+
+Bots turns OpenCode agents into persistent teammates. Each bot is still an OpenCode agent, with its own session, skills
+and permissions; the plugin gives it a name, an animated avatar, one continuous chat, a place in the sidebar, a memory
+and scheduled routines.
+
+- **No second runtime.** Bots are agents, chats are sessions, routines are OpenCode Automations.
+- **No second dashboard.** The chat lives in the main view; the panel is native Settings.
+- **Memory without theatre.** The bot learns from you and never announces it. The chat stays clean.
+
+## Feature tour
+
+### A face in the sidebar
+
+![The Bots section](docs/images/sidebar.svg)
+
+The **Bots** section sits in the left sidebar, above recent sessions, and only needs the **Side tabs** layout. Each row
+is one bot: click it to open its chat, click the gear to open its settings. The same avatars are used everywhere, so a
+bot is recognisable at a glance.
+
+### Settings that match the app
+
+![Bot settings panel](docs/images/panel.svg)
+
+The panel is a native Settings page, not a custom overlay: **Behavior**, **Memory**, **Team** and **Routines**. Change
+the name, avatar, material and colour, edit the instructions, pick the model, choose **Build** or **Plan**, set the
+permission (`Ask`, `Read-only`, `Full`) and choose which skills the bot may use. Saving writes the agent file, so
+OpenCode reloads it.
+
+### Memory that disappears
+
+![Invisible memory](docs/images/memory.svg)
+
+A bot remembers what you tell it about yourself — your name, your language, the tools you like — by writing a hidden
+HTML comment at the end of its reply:
+
+```
+<!-- remember color: green -->
+```
+
+Rune's renderer never draws it, so the chat shows only the answer. Reusing a topic (`color`, `language`, `editor`)
+replaces the old fact and archives the wording it replaced. Memories live as plain Markdown in the bot's folder, and
+only your own messages can teach: replies to another bot (`[Message from bot …]`) and routine runs (`[Routine: …]`)
+are ignored.
+
+### Routines that run without you
+
+![Routines](docs/images/routines.svg)
+
+Routines are OpenCode Automations created from the panel: **daily**, **weekdays**, **weekly**, **every N hours**,
+**once** or a **cron** expression. Each one sends a prompt to the bot's chat on schedule, with a **Run now** button for
+testing. The stored prompt carries a hidden `[Routine: …]` marker so a routine turn never teaches memory, and editing a
+routine never stacks the marker.
+
+### Twenty-three avatars, six states each
+
+![Avatars](docs/images/avatars.svg)
+
+The avatars are **Open Bot Avatar v0.5.2** (MIT) rendered natively: cat, ghost, book, brain, rocket, star, cloud,
+shield, bunny, camera, palette, witch hat, controller, barbell, mug, light bulb, chat, sprout, watering can, bull, egg,
+magnifier and paint brush. Each one has idle, thinking, working, waiting, blocked and done states, with solid, glass,
+metal, flat and fuzzy materials, and the animation pauses when the window loses focus.
+
+## Installation
+
+**Requirements**
+
+- **Windows.** The plugin writes its files through PowerShell.
 - **OpenCode Rune 1.13 or newer.**
-- **Settings > Preferences > Interface layout > Side tabs.** Without Side tabs the Bots section of the sidebar is not drawn.
-- For **routines**: OpenCode's experimental Automations enabled in your OpenCode config (`"automations": true`). Without it, creating or editing routines fails.
+- **Settings › Preferences › Interface layout › Side tabs.** Without Side tabs the Bots section is not drawn.
+- For routines: OpenCode's experimental **Automations** enabled (`"automations": true`). Without it, creating or
+  editing routines fails.
 
-## Install
+**Install**
 
-Copy this `bots` folder into your Rune plugins folder, **or** start the fork with `--plugin-dir` pointing at the folder that contains `bots`. Use one of the two methods, never both, and do not copy the plugin into the app's installation directory. Restart Rune to load it.
+1. Copy the `bots` folder into your Rune plugins folder, **or** start Rune with `--plugin-dir` pointing at the folder
+   that contains `bots/`. Use one of the two methods, never both.
+2. Restart Rune.
+3. Open **Settings › Bots** to add your first bot, or adopt one of your existing agents.
+4. Pick a **main bot**: only it can read and change the others through the `bots_*` tools.
 
-## Use
+Do not copy the plugin into the app's installation directory; the updater will replace it.
 
-- Bots appear in the **Bots** section of the left sidebar. Click a bot to open its chat in the main view.
-- The **gear** on a bot's row opens its settings panel: name, avatar, instructions, permission, memory and routines.
-- **Settings > Bots** adds and removes bots, picks the main bot, and sets the bots folder and appearance.
-- Only the **main bot** can read and change other bots through its `bots_*` tools: instructions, model, permission, skills and memories. Only a bot may use `bots_ask` to message another bot.
+## Using the bots
 
-## Files it writes
+- **Click a bot** to open its chat. It keeps one continuous session, so context survives restarts.
+- **The gear** opens the settings panel: name, avatar, instructions, model, permission, skills, memory and routines.
+- **The main bot** can list, read, update and create bots. A bot can use `bots_ask` to message another bot; the reply
+  returns in the same turn or arrives later in the chat. Replies carry `[Reply from bot …]` and cannot grant
+  permissions.
+- **Adopt an agent** to turn an existing OpenCode agent into a bot. The original agent is left untouched; the bot gets
+  its own `bot-<slug>` agent, chat and memory.
+- **Settings › Bots** holds the gallery, the main bot switch, the bots folder and the appearance options.
 
-Under `~/.config/opencode`:
+## How memory works
 
-- `agents/<id>.md` — the agent definition for each bot the plugin owns.
-- `bots/<id>/MEMORY.md` — that bot's memory index.
-- `bots/<id>/topics/*.md` — one file per memory topic.
-- `bots/<id>/archive.md` — older wording of facts that have changed.
+| Piece | Where |
+| --- | --- |
+| Memory index | `~/.config/opencode/bots/<agent>/MEMORY.md` |
+| One file per topic | `~/.config/opencode/bots/<agent>/topics/<topic>.md` |
+| Replaced wording | `~/.config/opencode/bots/<agent>/archive.md` |
+| Agent and prompt | `~/.config/opencode/agents/<agent>.md` |
 
-These files are regenerated from the bot record stored by the plugin.
+- A fact with the same topic key replaces the previous one; the old line goes to `archive.md`.
+- The prompt carries a 4 KB budget: the newest essential facts are inlined, the rest are pointers the bot can read.
+- Manual memories are pinned: another bot's note cannot replace or delete what you wrote.
+- A line that looks like a password, token, key, PIN or card number is refused.
+- Only the user's own messages teach. The review reads the newest 100 messages, so a long turn cannot lose the message
+  that started it.
+
+## Compatibility
+
+- **OpenCode Rune 1.13+**, contract `1.13`. Newer host APIs are used behind `ctx.contract` with a 1.13 fallback.
+- **Windows only** because of the PowerShell file writes; `plugin.toml` declares it.
+- On hosts without the newer APIs, clicking a bot may open its settings instead of its chat, and the bot-to-bot tools
+  may be absent.
+- Routines depend on OpenCode's experimental Automations API.
 
 ## Privacy
 
-Memory is kept as plain Markdown on your disk. A bot saves what it learns about you as hidden HTML comments at the end of its replies; the chat does not display them. Memories are learned only from conversations with you, never from messages from other bots or from routines. All memories (including facts you add yourself) are still placed in the prompt sent to your model provider for that bot's chats. Do not store passwords, keys or other secrets as memories. Messages between bots are delivered as text into the other bot's chat.
+Memory is plain Markdown on your disk. A bot saves what it learns about you as hidden HTML comments in its replies; the
+chat never displays them, but the comment stays in the session transcript. Memories are learned only from your own
+messages, never from other bots, routines, tool output or web pages. Memories (including the ones you add yourself) are
+placed in the prompt sent to your model provider for that bot's chats. Do not store passwords, keys or other secrets as
+memories. Messages between bots are delivered as text into the other bot's chat.
 
-## Known limitations
+## Development
 
-- Windows only, because of the PowerShell file writes.
-- Routines rely on OpenCode's experimental Automations API: they do not work when it is disabled or unavailable.
-- A bot's settings panel is tied to an existing session; it does not open for a new/draft chat or Home.
-- On hosts without the newer APIs, some features fall back: clicking a bot may open its settings instead of its chat, and the bot-to-bot tools may be absent.
+| Path | What it is |
+| --- | --- |
+| `plugin.toml` | Manifest: id `bots`, contract `1.13`, Windows, stores `bots` and `prefs` |
+| `init.luau` | Window half: store, adoption, chat, routines, memory review, `bots_*` tools |
+| `model.luau` | Pure model: bot record, prompts, memory files, secrets, avatars |
+| `agentfile.luau` | PowerShell writer for the agent file and the memory folder |
+| `panel.luau` | Settings panel: behavior, memory, team, routines |
+| `view.luau` | Sidebar section and the Settings › Bots page |
+| `team.luau` | Bot-to-bot tools and the activity log |
+| `chat.luau` | Thin wrappers over the OpenCode HTTP API |
+| `routines.luau` | Schedule kinds and labels |
+| `locales/` | English and Spanish strings (271 keys) |
+| `docs/images/` | The illustrations in this README |
+
+The plugin has no build step. Edit the Luau, restart Rune (or reload the plugin in **Settings › Extensions › Plugins**)
+and try it. For a change that touches loading, run the isolated checker from the repository root:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File dev/check.ps1 -Only bots -Root "$env:TEMP\rune-bots-check"
+```
 
 ## Contributing
 
-Issues and pull requests are welcome. This is a hobby project and the more eyes the better. There are no automated
-tests by design: load the plugin with `--plugin-dir` or the host's isolated checker and try it in the app. Keep
-changes small, Luau `--!strict`, and add every user-facing string to both `locales/en.json` and `locales/es.json`.
+Issues and pull requests are welcome. This is a hobby project and the more eyes the better. Keep changes small, Luau
+`--!strict`, and add every user-facing string to both `locales/en.json` and `locales/es.json`. Verify by loading the
+plugin and looking at the app: there are no automated UI tests.
 
-## License
+## License and attribution
 
-MIT. See `LICENSE`.
+MIT. See [`LICENSE`](LICENSE). Third-party work and license texts are in
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md):
 
-## Attribution
-
-Third-party work and its license texts are in `THIRD_PARTY_NOTICES.md`:
-
-- Base prompts in `base_prompts.luau`: from **OpenCode** (MIT).
-- Avatars, their rigs and the motion/frame ports: **Open Bot Avatar v0.5.2** by Dominik Scholz (MIT); see
+- Base prompts in `base_prompts.luau`: **OpenCode** (MIT).
+- Avatars, rigs and the motion/frame ports: **Open Bot Avatar v0.5.2** by Dominik Scholz (MIT); see
   `assets/avatars/LICENSE` and `assets/avatars/NOTICE.md`.
