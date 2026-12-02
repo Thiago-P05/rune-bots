@@ -26,7 +26,9 @@ and scheduled routines.
 
 ### A face in the sidebar
 
-![The Bots section](docs/images/sidebar.svg)
+![The Bots section](docs/images/sidebar.png)
+
+![The bot chat header](docs/images/header.png)
 
 The **Bots** section sits in the left sidebar, above recent sessions, and only needs the **Side tabs** layout. Each row
 is one bot: click it to open its chat, click the gear to open its settings. The same avatars are used everywhere, so a
@@ -34,16 +36,16 @@ bot is recognisable at a glance.
 
 ### Settings that match the app
 
-![Bot settings panel](docs/images/panel.svg)
+![Bot settings panel](docs/images/profile.png)
 
 The panel is a native Settings page, not a custom overlay: **Behavior**, **Memory**, **Team** and **Routines**. Change
 the name, avatar, material and colour, edit the instructions, pick the model, choose **Build** or **Plan**, set the
 permission (`Ask`, `Read-only`, `Full`) and choose which skills the bot may use. Saving writes the agent file, so
 OpenCode reloads it.
 
-### Memory that disappears
+![Settings › Bots](docs/images/settings.png)
 
-![Invisible memory](docs/images/memory.svg)
+### Memory that disappears
 
 A bot remembers what you tell it about yourself — your name, your language, the tools you like — by writing a hidden
 HTML comment at the end of its reply:
@@ -59,7 +61,7 @@ are ignored.
 
 ### Routines that run without you
 
-![Routines](docs/images/routines.svg)
+![Routines](docs/images/routines.png)
 
 Routines are OpenCode Automations created from the panel: **daily**, **weekdays**, **weekly**, **every N hours**,
 **once** or a **cron** expression. Each one sends a prompt to the bot's chat on schedule, with a **Run now** button for
@@ -68,7 +70,7 @@ routine never stacks the marker.
 
 ### Twenty-three avatars, six states each
 
-![Avatars](docs/images/avatars.svg)
+![Avatars](docs/images/avatars.png)
 
 The avatars are **Open Bot Avatar v0.5.2** (MIT) rendered natively: cat, ghost, book, brain, rocket, star, cloud,
 shield, bunny, camera, palette, witch hat, controller, barbell, mug, light bulb, chat, sprout, watering can, bull, egg,

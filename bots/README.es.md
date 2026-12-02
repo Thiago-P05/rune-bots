@@ -28,7 +28,7 @@ memoria y rutinas programadas.
 - **Un bot principal** que puede leer y cambiar a los demás con las tools `bots_*`; los bots pueden hablar entre ellos
   con `bots_ask`.
 
-![El sidebar](docs/images/sidebar.svg)
+![El sidebar](docs/images/sidebar.png)
 
 ## Instalación
 
@@ -38,11 +38,9 @@ memoria y rutinas programadas.
    las rutinas.
 3. Abre **Settings › Bots**, crea un bot o adopta un agente existente, y elige un bot principal.
 
-![Panel de ajustes](docs/images/panel.svg)
+![Panel de ajustes](docs/images/profile.png)
 
 ## Cómo funciona la memoria
-
-![Memoria invisible](docs/images/memory.svg)
 
 El bot escribe un comentario HTML oculto al final de su respuesta:
 
@@ -57,7 +55,7 @@ la carpeta del bot (`MEMORY.md`, `topics/<tema>.md`, `archive.md`). Solo tus men
 
 ## Rutinas
 
-![Rutinas](docs/images/routines.svg)
+![Rutinas](docs/images/routines.png)
 
 Son Automations de OpenCode creadas desde el panel: diaria, días laborables, semanal, cada N horas, una vez o cron.
 Cada una envía un prompt al chat del bot según el horario, con **Run now** para probarla. El prompt guardado lleva una
@@ -65,7 +63,7 @@ marca `[Routine: …]` que el editor oculta y que impide que ese turno enseñe m
 
 ## Avatares
 
-![Avatares](docs/images/avatars.svg)
+![Avatares](docs/images/avatars.png)
 
 **Open Bot Avatar v0.5.2** (MIT) renderizado de forma nativa: gato, fantasma, libro, cerebro, cohete, estrella, nube,
 escudo, conejo, cámara, paleta, sombrero de bruja, mando, mancuerna, taza, bombilla, chat, brote, regadera, toro, huevo,

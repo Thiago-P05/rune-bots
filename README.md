@@ -28,7 +28,7 @@ a memory and scheduled routines. It is a thin layer: no second agent runtime, no
 - **A main bot** that can read and change the others through `bots_*` tools; other bots can message each other with
   `bots_ask`.
 
-![Invisible memory](bots/docs/images/memory.svg)
+![Bots settings](bots/docs/images/settings.png)
 
 ## Install
 
