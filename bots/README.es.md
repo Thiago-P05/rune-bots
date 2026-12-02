@@ -108,6 +108,8 @@ Son Automations de OpenCode creadas desde el panel: diaria, días laborables, se
 Cada una envía un prompt al chat del bot según el horario, con **Run now** para probarla. El prompt guardado lleva una
 marca `[Routine: …]` que el editor oculta y que impide que ese turno enseñe memoria.
 
+![Una rutina ejecutada en el chat](docs/images/routines-run.png)
+
 ## Avatares
 
 ![Avatares](docs/images/avatars.png)

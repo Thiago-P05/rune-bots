@@ -69,6 +69,8 @@ Routines are OpenCode Automations created from the panel: **daily**, **weekdays*
 testing. The stored prompt carries a hidden `[Routine: …]` marker so a routine turn never teaches memory, and editing a
 routine never stacks the marker.
 
+![A routine run in the chat](docs/images/routines-run.png)
+
 ### Twenty-three avatars, six states each
 
 ![Avatars](docs/images/avatars.png)
