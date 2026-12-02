@@ -60,6 +60,8 @@ Routines are OpenCode Automations created from the panel: **daily**, **weekdays*
 **once** or a **cron** expression. Each one sends a prompt to the bot's chat on schedule, with **Run now** for testing.
 A hidden `[Routine: …]` marker keeps routine turns out of memory.
 
+![A routine run in the chat](bots/docs/images/routines-run.png)
+
 ### Settings › Bots
 
 ![Settings › Bots](bots/docs/images/settings.png)
