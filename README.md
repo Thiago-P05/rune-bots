@@ -42,6 +42,30 @@ a memory and scheduled routines. It is a thin layer: no second agent runtime, no
 Read the full guide in [`bots/README.md`](bots/README.md), including the settings panel, memory model, privacy and
 compatibility. The Spanish version is [`bots/README.es.md`](bots/README.es.md).
 
+## Install with an agent
+
+Copy this prompt into OpenCode (or any agent with shell access) on the Windows machine:
+
+```text
+Install the Bots plugin for OpenCode Rune on this Windows machine.
+
+Source: https://github.com/anak1n-twelf/rune-bots (latest release)
+Target: %APPDATA%\rune-opencode\plugins\bots
+
+1. Read the latest release with the GitHub API. Pick the asset named bots-*.zip and download it to a temp folder.
+2. Check that the zip contains bots/plugin.toml and bots/init.luau, and read the version from plugin.toml.
+3. If the target exists and is a junction or reparse point, stop and tell me: that is a development checkout and I
+   should update it with git pull instead. Do not replace it.
+4. If the target exists as a normal folder, copy it to %APPDATA%\rune-opencode\plugin-backups\bots-<timestamp> first.
+5. Replace the target with the bots/ folder from the zip.
+6. Do not touch %USERPROFILE%\.config\opencode. Bot memory and agent files live there. Do not start, restart or
+   reconfigure Rune.
+7. Report the installed version and tell me to reload: Settings > Extensions > Plugins > Bots > Reload (or restart
+   Rune).
+
+If anything fails, stop and show me the error. Do not delete anything outside the target and the backup folder.
+```
+
 ## Updating
 
 Rune updates the app, not its plugins: a plugin is a folder the host reads at startup. A new release is installed by

@@ -40,6 +40,32 @@ memoria y rutinas programadas.
 
 ![Panel de ajustes](docs/images/profile.png)
 
+## Instalar con un agente
+
+Copia este prompt en OpenCode (o en cualquier agente con acceso a shell) en la máquina Windows. GitHub añade un botón
+de copiar al bloque.
+
+```text
+Instala el plugin Bots para OpenCode Rune en esta máquina Windows.
+
+Origen: https://github.com/anak1n-twelf/rune-bots (última release)
+Destino: %APPDATA%\rune-opencode\plugins\bots
+
+1. Consulta la última release con la API de GitHub. Elige el asset bots-*.zip y descárgalo a una carpeta temporal.
+2. Comprueba que el zip contiene bots/plugin.toml y bots/init.luau, y lee la versión de plugin.toml.
+3. Si el destino existe y es un junction o reparse point, para y avísame: es un checkout de desarrollo y debo
+   actualizarlo con git pull. No lo reemplaces.
+4. Si el destino existe como carpeta normal, cópialo antes a %APPDATA%\rune-opencode\plugin-backups\bots-<fecha>.
+5. Sustituye el destino por la carpeta bots/ del zip.
+6. No toques %USERPROFILE%\.config\opencode. Ahí viven la memoria y los agentes. No arranques, reinicies ni
+   reconfigures Rune.
+7. Dime la versión instalada y que recargue: Settings > Extensions > Plugins > Bots > Reload (o reiniciar Rune).
+
+Si algo falla, para y muéstrame el error. No borres nada fuera del destino y la carpeta de backup.
+```
+
+El agente necesita PowerShell y red; no necesita admin. No toca tus bots, chats ni memoria.
+
 ## Actualización
 
 Rune actualiza **la app**, no los plugins: el host lee la carpeta al arrancar, así que una versión nueva de Bots se
