@@ -3,6 +3,9 @@ name = "Bots"
 version = "0.1.0"
 contract = "1.13"
 description = "Persistent bots built on OpenCode agents: one continuous chat, avatars, routines and memory."
+authors = ["anak1n-twelf"]
+homepage = "https://github.com/anak1n-twelf/rune-bots"
+license = "MIT"
 os = ["windows"]
 
 [[stores]]
