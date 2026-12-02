@@ -12,7 +12,7 @@
 
 </div>
 
-![Rune B0ts](bots/docs/images/hero.jpg)
+![Rune Bots](bots/docs/images/hero.svg)
 
 Bots turns OpenCode agents into persistent teammates. Each bot is still an OpenCode agent, with its own session,
 skills and permissions; the plugin gives it a name, an animated avatar, one continuous chat, a place in the sidebar,
@@ -20,8 +20,9 @@ a memory and scheduled routines. It is a thin layer: no second agent runtime, no
 
 ## What you get
 
-- **One continuous chat per bot**, kept across restarts, opened from the sidebar.
-- **Invisible memory**: the bot learns from you and writes a hidden HTML comment the chat never shows.
+- **One continuous chat per bot**, kept for as long as OpenCode keeps the session, opened from the sidebar.
+- **Quiet memory**: the bot learns from you without announcing it. The chat view does not render the hidden HTML marker;
+  the transcript still contains it. See [Privacy](bots/PRIVACY.md).
 - **Native settings panel** for behavior, memory, team and routines.
 - **Routines** as OpenCode Automations, with a Run now button and a hidden marker that keeps their turns out of memory.
 - **23 animated avatars** with six states and five materials.
@@ -60,6 +61,13 @@ replaces the OpenCode background service while it runs, so do not run it from in
 
 There are no automated UI tests: load the plugin and look at the app. Keep changes small, Luau `--!strict`, and add
 every user-facing string to both locales.
+
+## Project
+
+- [Privacy](bots/PRIVACY.md) — where memory lives, what reaches the model provider, routines and the secret check.
+- [Security](SECURITY.md) — PowerShell file writes and how to report a vulnerability.
+- [Contributing](CONTRIBUTING.md) — license of contributions, locales and the test plan.
+- [Code of conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

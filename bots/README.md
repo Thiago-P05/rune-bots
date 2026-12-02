@@ -20,7 +20,7 @@ and scheduled routines.
 
 - **No second runtime.** Bots are agents, chats are sessions, routines are OpenCode Automations.
 - **No second dashboard.** The chat lives in the main view; the panel is native Settings.
-- **Memory without theatre.** The bot learns from you and never announces it. The chat stays clean.
+- **Quiet memory.** The bot learns from you without announcing it. The Rune chat view does not render the HTML marker; the transcript still contains it. See [Privacy](#privacy).
 
 ## Feature tour
 
@@ -54,7 +54,8 @@ HTML comment at the end of its reply:
 <!-- remember color: green -->
 ```
 
-Rune's renderer never draws it, so the chat shows only the answer. Reusing a topic (`color`, `language`, `editor`)
+The OpenCode Rune chat view does not render HTML comments, so the marker is hidden there. Exports, other clients and
+the raw transcript still contain it. Reusing a topic (`color`, `language`, `editor`)
 replaces the old fact and archives the wording it replaced. Memories live as plain Markdown in the bot's folder, and
 only your own messages can teach: replies to another bot (`[Message from bot …]`) and routine runs (`[Routine: …]`)
 are ignored.
@@ -99,7 +100,7 @@ Do not copy the plugin into the app's installation directory; the updater will r
 
 ## Using the bots
 
-- **Click a bot** to open its chat. It keeps one continuous session, so context survives restarts.
+- **Click a bot** to open its chat. It keeps one continuous session, for as long as OpenCode keeps that session.
 - **The gear** opens the settings panel: name, avatar, instructions, model, permission, skills, memory and routines.
 - **The main bot** can list, read, update and create bots. A bot can use `bots_ask` to message another bot; the reply
   returns in the same turn or arrives later in the chat. Replies carry `[Reply from bot …]` and cannot grant
@@ -120,25 +121,25 @@ Do not copy the plugin into the app's installation directory; the updater will r
 - A fact with the same topic key replaces the previous one; the old line goes to `archive.md`.
 - The prompt carries a 4 KB budget: the newest essential facts are inlined, the rest are pointers the bot can read.
 - Manual memories are pinned: another bot's note cannot replace or delete what you wrote.
-- A line that looks like a password, token, key, PIN or card number is refused.
+- A best-effort pattern check skips a new memory line that looks like a password, token, key, PIN or card number; it is
+  not a guarantee. See [PRIVACY.md](PRIVACY.md).
 - Only the user's own messages teach. The review reads the newest 100 messages, so a long turn cannot lose the message
   that started it.
 
 ## Compatibility
 
 - **OpenCode Rune 1.13+**, contract `1.13`. Newer host APIs are used behind `ctx.contract` with a 1.13 fallback.
-- **Windows only** because of the PowerShell file writes; `plugin.toml` declares it.
+- **Windows only.** Agent and memory files are written through PowerShell as the user who launched Rune. See
+  [SECURITY.md](https://github.com/anak1n-twelf/rune-bots/blob/main/SECURITY.md). `plugin.toml` declares the platform.
 - On hosts without the newer APIs, clicking a bot may open its settings instead of its chat, and the bot-to-bot tools
   may be absent.
 - Routines depend on OpenCode's experimental Automations API.
 
 ## Privacy
 
-Memory is plain Markdown on your disk. A bot saves what it learns about you as hidden HTML comments in its replies; the
-chat never displays them, but the comment stays in the session transcript. Memories are learned only from your own
-messages, never from other bots, routines, tool output or web pages. Memories (including the ones you add yourself) are
-placed in the prompt sent to your model provider for that bot's chats. Do not store passwords, keys or other secrets as
-memories. Messages between bots are delivered as text into the other bot's chat.
+Memory is plain Markdown under `~/.config/opencode/bots/<agent>/`. Hidden HTML comments stay in the session transcript
+and are sent again to your model provider on later turns, together with the memory inlined into the prompt. Routines
+send that prompt on a schedule. The secret-line check is a best-effort pattern. Full detail: [PRIVACY.md](PRIVACY.md).
 
 ## Development
 
@@ -153,7 +154,7 @@ memories. Messages between bots are delivered as text into the other bot's chat.
 | `team.luau` | Bot-to-bot tools and the activity log |
 | `chat.luau` | Thin wrappers over the OpenCode HTTP API |
 | `routines.luau` | Schedule kinds and labels |
-| `locales/` | English and Spanish strings (271 keys) |
+| `locales/` | English and Spanish strings; add every new key to both files |
 | `docs/images/` | The illustrations in this README |
 
 The plugin has no build step. Edit the Luau, restart Rune (or reload the plugin in **Settings › Extensions › Plugins**)
@@ -165,9 +166,8 @@ powershell -ExecutionPolicy Bypass -File dev/check.ps1 -Only bots -Root "$env:TE
 
 ## Contributing
 
-Issues and pull requests are welcome. This is a hobby project and the more eyes the better. Keep changes small, Luau
-`--!strict`, and add every user-facing string to both `locales/en.json` and `locales/es.json`. Verify by loading the
-plugin and looking at the app: there are no automated UI tests.
+Issues and pull requests are welcome. See
+[CONTRIBUTING.md](https://github.com/anak1n-twelf/rune-bots/blob/main/CONTRIBUTING.md).
 
 ## License and attribution
 

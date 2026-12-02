@@ -1,8 +1,11 @@
 --!strict
+-- Copyright (c) 2025 opencode
+-- SPDX-License-Identifier: MIT
 -- Prompt bases vendored from anomalyco/opencode
 -- packages/opencode/src/session/prompt/*.txt at commit 9976269ab1accfc9f9dc98a4a688c516934de422 (MIT).
--- OpenCode picks these by model, exactly as SystemPrompt.provider does. Keep them in sync when the host
--- updates; the plugin only uses them when a bot declares a base (build/plan).
+-- Wrapped in a Luau table by Bots; the prompt strings are kept as they are. OpenCode picks them by model,
+-- exactly as SystemPrompt.provider does. Keep them in sync when the host updates; the plugin only uses them
+-- when a bot declares a base (build/plan). See THIRD_PARTY_NOTICES.md.
 local P: { [string]: string } = {}
 
 P.default = [====[

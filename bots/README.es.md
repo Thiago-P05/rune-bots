@@ -20,7 +20,7 @@ memoria y rutinas programadas.
 
 ## Qué incluye
 
-- **Un chat continuo por bot**, conservado entre reinicios y abierto desde el sidebar.
+- **Un chat continuo por bot**, conservado mientras OpenCode mantenga la sesión, y abierto desde el sidebar.
 - **Memoria invisible:** el bot aprende de ti y escribe un comentario HTML que el chat nunca muestra.
 - **Panel nativo** de comportamiento, memoria, equipo y rutinas.
 - **Rutinas** como Automations de OpenCode, con *Run now* y una marca oculta que impide que sus turnos enseñen memoria.
@@ -73,15 +73,16 @@ ventana pierde el foco.
 ## Compatibilidad
 
 - **OpenCode Rune 1.13+**, contrato `1.13`; las APIs nuevas se usan tras `ctx.contract` con fallback.
-- **Solo Windows** por las escrituras con PowerShell; el manifiesto lo declara.
+- **Solo Windows.** El agente y la memoria se escriben con PowerShell como el usuario que lanzó Rune. Ver
+  [SECURITY.md](https://github.com/anak1n-twelf/rune-bots/blob/main/SECURITY.md). El manifiesto declara la plataforma.
 - Las rutinas dependen de la API experimental de Automations.
 
 ## Privacidad
 
-La memoria es Markdown plano en tu disco. El bot guarda lo que aprende como comentarios HTML ocultos en sus respuestas;
-el chat no los muestra, pero el comentario queda en el transcript de la sesión. Solo aprende de tus mensajes, nunca de
-otros bots, rutinas, salidas de tools ni páginas web. Las memorias (también las que añades tú) van en el prompt que se
-envía al proveedor del modelo. No guardes contraseñas, claves ni otros secretos como memorias.
+La memoria es Markdown plano bajo `~/.config/opencode/bots/<agente>/`. Los comentarios HTML ocultos quedan en el
+transcript de la sesión y se reenvían al proveedor del modelo en turnos posteriores, junto con la memoria incluida en el
+prompt. Las rutinas envían ese prompt según el horario. El filtro de secretos es un patrón best-effort. Detalle
+completo: [PRIVACY.md](PRIVACY.md).
 
 ## Licencia
 

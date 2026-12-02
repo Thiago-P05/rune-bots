@@ -34,12 +34,24 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+The prompt strings in `base_prompts.luau` are a snapshot of those files at that commit, wrapped in a Luau table.
+Bots does not re-fetch them. Keep this MIT text with every copy. Confirm the copyright line against that commit's
+LICENSE before each release.
+
+"OpenCode" and "OpenCode Rune" are names of their respective projects. This notice is attribution. It is not an
+endorsement, and it does not grant any trademark right.
+
 ## Open Bot Avatar — MIT
 
 The avatars, their rigs and the Luau motion/frame ports derive from
 **Open Bot Avatar v0.5.2** by Dominik Scholz,
 https://github.com/DominikScholz/open-bot-avatar (MIT). The full license text is in
 `assets/avatars/LICENSE` and the exact derivation is listed in `assets/avatars/NOTICE.md`.
+
+`assets/avatars/LICENSE` is a verbatim copy of the upstream MIT license (Copyright (c) 2026 Dominik Scholz) and must
+not be edited. The rigs, `motion.luau` and `frame.luau` are modified ports from TypeScript to Luau. Ribbons and WebGL
+materials were not ported. The SVG materials in `avatar.luau` are original to Bots and are covered only by the root
+LICENSE.
 
 ## OpenCode Rune
 
