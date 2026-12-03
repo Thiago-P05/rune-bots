@@ -1,9 +1,9 @@
 const Utf8 = require("./utf8");
 // Writes a bot's files: its agent file (~/.config/opencode/agents/<agent>.md, which OpenCode reloads on change) and
 // its memory (~/.config/opencode/bots/<agent>/MEMORY.md, topics/*.md and archive.md). The BotRecord is the source
-// of truth; the files are regenerated from it. The write goes through the Process service (PowerShell, content as
-// base64 over stdin; only the bot id travels in the environment):
-// Rune's Server requests carry JSON only, so the server's file API cannot take raw bytes. Windows is the MVP target.
+// of truth; the files are regenerated from it. The write goes through the Process service (content as base64 over
+// stdin; the bot id and config folder travel in the environment): Rune's Server requests carry JSON only, so the
+// server's file API cannot take raw bytes. Windows uses PowerShell; Linux uses sh and coreutils.
 //
 // Process.RunAsync returns a Promise here, so home, write and remove are async (the Luau versions yielded).
 // memoryDir never yields: render code calls it.
@@ -13,6 +13,61 @@ const Model = require("./model");
 const F = {};
 
 let home = undefined;
+// Selected once, either by the host platform service through F.setPlatform or by the PowerShell probe below.
+let platform = undefined;
+// The resolved config folder for F.memoryDir, which cannot yield.
+let configRoot = undefined;
+
+const HOME_WINDOWS = "[Console]::Out.Write($env:USERPROFILE)";
+const POSIX_HOME = "printf '%s' \"$HOME\"";
+const POSIX_CONFIG = "printf '%s' \"${XDG_CONFIG_HOME:-$HOME/.config}/opencode\"";
+
+// The POSIX scripts read the id and the config folder from the environment; ids, topic names and file contents are
+// never interpolated into a script. The payload comes in on stdin, one tab-separated line per file.
+const POSIX_GUARD = "set -eu; "
+  + "id=$BOT_ID; "
+  + "case \"$id\" in ''|.*|*/*|*[!A-Za-z0-9_.-]*) echo 'invalid agent id' >&2; exit 1 ;; esac; "
+  + "base=$CONFIG_DIR; bots=$base/bots; agents=$base/agents; "
+  + "case \"$bots/$id\" in \"$bots\"/*) : ;; *) echo 'path outside base' >&2; exit 1 ;; esac; ";
+
+const POSIX_WRITE = POSIX_GUARD
+  + "dir=$bots/$id; topics=$dir/topics; memB64=; archB64=; topicsPack=; mem=0; arch=0; tab=$(printf '\\t'); nl='\n'; "
+  + "while IFS=\"$tab\" read -r kind name data || [ -n \"$kind\" ]; do "
+  + "case \"$kind\" in "
+  + "MEM) memB64=\"$name\"; mem=1 ;; "
+  + "ARCHIVE) archB64=\"$name\"; arch=1 ;; "
+  + "TOPIC) case \"$name\" in ''|.*|*/*|*[!A-Za-z0-9_.-]*) echo 'invalid topic file' >&2; exit 1 ;; esac; "
+  + "topicsPack=\"$topicsPack$kind$tab$name$tab$data$nl\" ;; "
+  + "*) echo 'unknown payload line' >&2; exit 1 ;; "
+  + "esac; "
+  + "done; "
+  + "[ \"$mem\" -eq 1 ] && [ \"$arch\" -eq 1 ] || { echo 'missing memory payload' >&2; exit 1; }; "
+  + "for d in \"$bots\" \"$dir\" \"$topics\"; do if [ -L \"$d\" ]; then echo 'reparse point: '\"$d\" >&2; exit 1; fi; done; "
+  + "mkdir -p \"$topics\"; "
+  + "for d in \"$dir\" \"$topics\"; do if [ -L \"$d\" ]; then echo 'reparse point: '\"$d\" >&2; exit 1; fi; done; "
+  + "printf '%s' \"$memB64\" | base64 -d > \"$dir/MEMORY.md\"; "
+  + "printf '%s' \"$archB64\" | base64 -d > \"$dir/archive.md\"; "
+  + "rm -f \"$topics\"/*.md; "
+  + "if [ -n \"$topicsPack\" ]; then "
+  + "printf '%s' \"$topicsPack\" | while IFS=\"$tab\" read -r kind name data || [ -n \"$kind\" ]; do "
+  + "printf '%s' \"$data\" | base64 -d > \"$topics/$name\"; "
+  + "done || { echo 'topic write failed' >&2; exit 1; }; "
+  + "fi";
+
+const POSIX_WRITE_AGENT = POSIX_GUARD
+  + "if [ -L \"$agents\" ]; then echo 'reparse point: '\"$agents\" >&2; exit 1; fi; "
+  + "case \"$agents/$id.md\" in \"$agents\"/*) : ;; *) echo 'path outside base' >&2; exit 1 ;; esac; "
+  + "mkdir -p \"$agents\"; "
+  + "IFS= read -r b64 || [ -n \"$b64\" ]; "
+  + "printf '%s' \"$b64\" | base64 -d > \"$agents/$id.md\"";
+
+const POSIX_REMOVE = POSIX_GUARD
+  + "dir=$bots/$id; topics=$dir/topics; "
+  + "for d in \"$bots\" \"$agents\" \"$dir\" \"$topics\"; do if [ -L \"$d\" ]; then echo 'reparse point: '\"$d\" >&2; exit 1; fi; done; "
+  + "case \"$agents/$id.md\" in \"$agents\"/*) : ;; *) echo 'path outside base' >&2; exit 1 ;; esac; "
+  + "rm -f \"$agents/$id.md\" \"$dir/MEMORY.md\" \"$dir/archive.md\"; "
+  + "if [ -d \"$topics\" ]; then rm -f \"$topics\"/*.md; rmdir \"$topics\" 2>/dev/null || :; fi; "
+  + "rmdir \"$dir\" 2>/dev/null || :";
 
 // An agent id safe to use as one path segment below: 1-64 chars of letters, digits, "_", "-" and ".", starting with a
 // letter or digit (so never "." or "..") and with no separators. Adopted agents may use capitals or dots; adopted or
@@ -80,14 +135,36 @@ const REMOVE = "$ErrorActionPreference = 'Stop'; "
   + "if (-not (Get-ChildItem -LiteralPath $topics -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $topics -Force -ErrorAction SilentlyContinue } }; "
   + "if (-not (Get-ChildItem -LiteralPath $m -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $m -Force -ErrorAction SilentlyContinue }";
 
+// Unknown values are ignored: callers pass the host's platform string, which may be "macos" or "web".
+F.setPlatform = function setPlatform(value) {
+  if (value === "windows" || value === "linux") {
+    platform = value;
+  }
+};
+
+// PowerShell works on Windows even where Git Bash is installed, so it is the probe; a failed probe means Linux.
+F.platform = async function detectPlatform(process) {
+  if (platform == null) {
+    const out = await process.RunAsync({
+      program: "powershell",
+      args: ["-NoProfile", "-NonInteractive", "-Command", "exit 0"],
+    });
+    platform = out.ok ? "windows" : "linux";
+  }
+  return platform;
+};
+
 // Returns [reason, stdout]: reason is undefined when the process succeeded.
 async function run(process, script, env) {
-  const out = await process.RunAsync({
-    program: "powershell",
-    args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-    env,
-    timeout: 20,
-  });
+  const spec = (await F.platform(process)) === "windows"
+    ? {
+        program: "powershell",
+        args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        env,
+        timeout: 20,
+      }
+    : { program: "sh", args: ["-c", script], env, timeout: 20 };
+  const out = await process.RunAsync(spec);
   if (out.ok) {
     return [undefined, out.stdout];
   }
@@ -99,13 +176,16 @@ async function run(process, script, env) {
 }
 
 async function runStdin(process, script, env, input) {
-  const out = await process.RunAsync({
-    program: "powershell",
-    args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-    env,
-    stdin: input,
-    timeout: 30,
-  });
+  const spec = (await F.platform(process)) === "windows"
+    ? {
+        program: "powershell",
+        args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        env,
+        stdin: input,
+        timeout: 30,
+      }
+    : { program: "sh", args: ["-c", script], env, stdin: input, timeout: 30 };
+  const out = await process.RunAsync(spec);
   if (out.ok) {
     return [undefined, out.stdout];
   }
@@ -116,11 +196,34 @@ async function runStdin(process, script, env, input) {
   return [reason, ""];
 }
 
+// The user's config folder. F.home also fills configRoot so the synchronous memoryDir sees the XDG override.
+F.configDir = async function configDir(process) {
+  if ((await F.platform(process)) === "windows") {
+    if (home === "") {
+      return "~/.config/opencode";
+    }
+    configRoot = (await F.home(process)) + "\\.config\\opencode";
+    return configRoot;
+  }
+  const [err, text] = await run(process, POSIX_CONFIG, {});
+  if (err != null || text === "") {
+    return "~/.config/opencode";
+  }
+  configRoot = text;
+  return configRoot;
+};
+
 // The user's home folder, once.
 F.home = async function homeFolder(process) {
   if (home == null) {
-    const [err, text] = await run(process, "[Console]::Out.Write($env:USERPROFILE)", {});
+    const isWindows = (await F.platform(process)) === "windows";
+    const [err, text] = await run(process, isWindows ? HOME_WINDOWS : POSIX_HOME, {});
     home = err == null ? Model.trim(text) : "";
+    if (isWindows && home !== "") {
+      configRoot = home + "\\.config\\opencode";
+    } else if (!isWindows) {
+      await F.configDir(process);
+    }
   }
   return home;
 };
@@ -129,11 +232,12 @@ F.home = async function homeFolder(process) {
 F.memoryDir = function memoryDir(_process, agentId) {
   // An invalid id never maps to the shared bots folder: that path is granted to the agent in its prompt rules.
   const segment = validAgentId(agentId) ? agentId : "_invalid";
-  const base = home ?? "";
+  const base = configRoot ?? "";
   if (base === "") {
     return "~/.config/opencode/bots/" + segment;
   }
-  return base + "\\.config\\opencode\\bots\\" + segment;
+  const sep = base.includes("\\") ? "\\" : "/";
+  return base + sep + "bots" + sep + segment;
 };
 
 // Writes MEMORY.md for every bot, and the agent file for bots the plugin owns.
@@ -143,8 +247,12 @@ F.write = async function write(process, bot, main) {
     return "invalid agent id";
   }
   await F.home(process);
+  const isWindows = (await F.platform(process)) === "windows";
   const env = { BOT_ID: bot.agentId };
-  const [err] = await runStdin(process, WRITE, env, Model.writePack(bot));
+  if (!isWindows) {
+    env.CONFIG_DIR = await F.configDir(process);
+  }
+  const [err] = await runStdin(process, isWindows ? WRITE : POSIX_WRITE, env, Model.writePack(bot));
   if (err != null) {
     return err;
   }
@@ -153,7 +261,7 @@ F.write = async function write(process, bot, main) {
     if (Utf8.byteLength(text) > 512000) {
       return "agent prompt is too large";
     }
-    const [agentErr] = await runStdin(process, WRITE_AGENT, { BOT_ID: bot.agentId }, Model.base64(text));
+    const [agentErr] = await runStdin(process, isWindows ? WRITE_AGENT : POSIX_WRITE_AGENT, env, Model.base64(text));
     return agentErr;
   }
   return undefined;
@@ -163,7 +271,12 @@ F.remove = async function remove(process, agentId) {
   if (!validAgentId(agentId)) {
     return "invalid agent id";
   }
-  const [err] = await run(process, REMOVE, { BOT_ID: agentId });
+  const isWindows = (await F.platform(process)) === "windows";
+  const env = { BOT_ID: agentId };
+  if (!isWindows) {
+    env.CONFIG_DIR = await F.configDir(process);
+  }
+  const [err] = await run(process, isWindows ? REMOVE : POSIX_REMOVE, env);
   return err;
 };
 

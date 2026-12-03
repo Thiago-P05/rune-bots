@@ -1,0 +1,314 @@
+"use strict";
+// Fake Process tests for the platform-aware file backend. No test framework: node dev/test-platform.js runs them all.
+const assert = require("node:assert/strict");
+const { spawnSync } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+
+const AGENTFILE = path.resolve(__dirname, "..", "bots", "agentfile.js");
+const Model = require("../bots/model");
+
+// The backend caches the detected platform, the home folder and the config folder. A fresh module per test keeps
+// those caches from leaking between cases.
+function freshAgentFile() {
+  delete require.cache[require.resolve(AGENTFILE)];
+  return require(AGENTFILE);
+}
+
+// RunAsync records every spec. `sh` is really executed, so the POSIX scripts and their file effects are tested;
+// PowerShell (and any other program) is stubbed. `responses` can force a program to fail.
+class FakeProcess {
+  constructor(responses = {}) {
+    this.specs = [];
+    this.responses = responses;
+  }
+
+  async RunAsync(spec) {
+    this.specs.push(spec);
+    if (spec.program === "sh") {
+      const result = spawnSync("sh", ["-c", spec.args[1]], {
+        env: { ...process.env, ...spec.env },
+        input: spec.stdin,
+        encoding: "utf8",
+      });
+      if (result.error) {
+        return { ok: false, stdout: "", stderr: String(result.error.message) };
+      }
+      return { ok: result.status === 0, stdout: result.stdout, stderr: result.stderr };
+    }
+    return { ok: true, stdout: "", stderr: "", ...this.responses[spec.program] };
+  }
+}
+
+// Temporarily set (or delete, with undefined) environment variables for one test.
+async function withEnv(values, body) {
+  const saved = {};
+  for (const [key, value] of Object.entries(values)) {
+    saved[key] = process.env[key];
+    if (value === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = value;
+    }
+  }
+  try {
+    return await body();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+}
+
+const tests = [];
+function test(name, body) {
+  tests.push([name, body]);
+}
+
+test("platform defaults to linux when powershell is unavailable", async () => {
+  const F = freshAgentFile();
+  const fake = new FakeProcess({ powershell: { ok: false, stderr: "not found" } });
+  assert.equal(await F.platform(fake), "linux");
+  assert.deepEqual(fake.specs[0].args.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"]);
+  assert.equal(await F.platform(fake), "linux");
+  assert.equal(fake.specs.length, 1); // probed once, then cached
+});
+
+test("setPlatform(\"windows\") pins the PowerShell backend", async () => {
+  const F = freshAgentFile();
+  F.setPlatform("windows");
+  const fake = new FakeProcess();
+  await F.write(fake, { agentId: "alpha", owned: false }, false);
+  assert.ok(fake.specs.length > 0);
+  assert.ok(fake.specs.every((spec) => spec.program === "powershell"));
+  F.setPlatform("darwin"); // unknown values are ignored
+  assert.equal(await F.platform(fake), "windows");
+});
+
+test("configDir honors XDG_CONFIG_HOME", async () => {
+  const F = freshAgentFile();
+  F.setPlatform("linux");
+  await withEnv({ XDG_CONFIG_HOME: "/tmp/xdg" }, async () => {
+    const fake = new FakeProcess();
+    assert.equal(await F.configDir(fake), "/tmp/xdg/opencode");
+  });
+});
+
+test("configDir falls back to $HOME/.config", async () => {
+  const F = freshAgentFile();
+  F.setPlatform("linux");
+  await withEnv({ XDG_CONFIG_HOME: undefined, HOME: "/home/tester" }, async () => {
+    const fake = new FakeProcess();
+    assert.equal(await F.configDir(fake), "/home/tester/.config/opencode");
+  });
+});
+
+const tempDirs = [];
+function sandbox() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "rune-bots-platform-"));
+  tempDirs.push(root);
+  const config = path.join(root, "config");
+  return { root, config, opencode: path.join(config, "opencode") };
+}
+
+function makeBot(overrides = {}) {
+  return {
+    id: "bot-alpha",
+    agentId: "alpha",
+    name: "Alpha",
+    description: "Test bot",
+    avatarId: "cat",
+    color: "#ffffff",
+    owned: true,
+    instructions: "Be helpful.",
+    memories: [],
+    archive: [],
+    openWork: [],
+    skills: [],
+    canTalk: true,
+    permission: "ask",
+    skillsMode: "all",
+    createdAt: 0,
+    ...overrides,
+  };
+}
+
+test("writes memory and agent file on linux", async () => {
+  const F = freshAgentFile();
+  F.setPlatform("linux");
+  const sb = sandbox();
+  const bot = makeBot();
+  await withEnv({ XDG_CONFIG_HOME: sb.config, HOME: sb.config }, async () => {
+    const fake = new FakeProcess();
+    assert.equal(await F.write(fake, bot, true), undefined);
+    const agent = path.join(sb.opencode, "agents", "alpha.md");
+    const memory = path.join(sb.opencode, "bots", "alpha", "MEMORY.md");
+    const archive = path.join(sb.opencode, "bots", "alpha", "archive.md");
+    assert.equal(fs.readFileSync(agent, "utf8"), Model.agentMarkdown(bot, F.memoryDir(fake, "alpha"), true));
+    assert.equal(fs.readFileSync(memory, "utf8"), Model.memoryMarkdown(bot));
+    assert.equal(fs.readFileSync(archive, "utf8"), Model.archiveMarkdown(bot));
+  });
+});
+
+test("rejects symlinked bot directory", async () => {
+  const F = freshAgentFile();
+  F.setPlatform("linux");
+  const sb = sandbox();
+  const outside = path.join(sb.root, "outside");
+  fs.mkdirSync(outside, { recursive: true });
+  await withEnv({ XDG_CONFIG_HOME: sb.config, HOME: sb.config }, async () => {
+    const fake = new FakeProcess();
+    assert.equal(await F.write(fake, makeBot(), false), undefined);
+    const dir = path.join(sb.opencode, "bots", "alpha");
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.symlinkSync(outside, dir, "dir");
+    const moved = makeBot({ memories: [{ id: "m1", text: "escaped", origin: "manual", essential: true, at: 0 }] });
+    const err = await F.write(fake, moved, false);
+    assert.ok(typeof err === "string" && err.length > 0, "write must fail on a symlinked bot directory");
+    assert.equal(fs.existsSync(path.join(outside, "MEMORY.md")), false);
+    assert.equal(fs.existsSync(path.join(outside, "topics")), false);
+  });
+});
+
+test("accepts a dotted agent id on linux", async () => {
+  const F = freshAgentFile();
+  F.setPlatform("linux");
+  const sb = sandbox();
+  const agentId = "alpha..beta"; // valid: letters, digits, "_", "." and "-", starting with a letter
+  await withEnv({ XDG_CONFIG_HOME: sb.config, HOME: sb.config }, async () => {
+    const fake = new FakeProcess();
+    assert.equal(await F.write(fake, makeBot({ agentId }), true), undefined);
+    const agent = path.join(sb.opencode, "agents", agentId + ".md");
+    const memory = path.join(sb.opencode, "bots", agentId, "MEMORY.md");
+    assert.ok(fs.existsSync(agent));
+    assert.ok(fs.existsSync(memory));
+    assert.equal(await F.remove(fake, agentId), undefined);
+    assert.equal(fs.existsSync(agent), false);
+    assert.equal(fs.existsSync(memory), false);
+  });
+});
+
+test("rejects symlinked agents directory on remove", async () => {
+  const F = freshAgentFile();
+  F.setPlatform("linux");
+  const sb = sandbox();
+  const outside = path.join(sb.root, "outside-agents");
+  await withEnv({ XDG_CONFIG_HOME: sb.config, HOME: sb.config }, async () => {
+    const fake = new FakeProcess();
+    assert.equal(await F.write(fake, makeBot(), false), undefined);
+    const agents = path.join(sb.opencode, "agents");
+    fs.mkdirSync(outside, { recursive: true });
+    const decoy = path.join(outside, "alpha.md");
+    fs.writeFileSync(decoy, "must survive");
+    fs.rmSync(agents, { recursive: true, force: true });
+    fs.symlinkSync(outside, agents, "dir");
+    const err = await F.remove(fake, "alpha");
+    assert.ok(typeof err === "string" && err.includes("reparse point"), "remove must reject a symlinked agents directory");
+    assert.equal(fs.readFileSync(decoy, "utf8"), "must survive");
+  });
+});
+test("rejects traversal id", async () => {
+  const F = freshAgentFile();
+  F.setPlatform("linux");
+  const fake = new FakeProcess();
+  assert.equal(await F.remove(fake, "../evil"), "invalid agent id");
+  assert.equal(fake.specs.length, 0);
+});
+
+test("round-trips unicode memory", async () => {
+  const F = freshAgentFile();
+  F.setPlatform("linux");
+  const sb = sandbox();
+  const text = "café\t—\nline";
+  const memoryDoc = (topic) => ({ id: "m1", text, topic, origin: "manual", essential: true, at: 0 });
+  await withEnv({ XDG_CONFIG_HOME: sb.config, HOME: sb.config }, async () => {
+    const fake = new FakeProcess();
+    assert.equal(await F.write(fake, makeBot({ memories: [memoryDoc("old")] }), false), undefined);
+    const bot = makeBot({ memories: [memoryDoc("editor")] });
+    assert.equal(await F.write(fake, bot, false), undefined);
+    const dir = path.join(sb.opencode, "bots", "alpha");
+    const expected = Buffer.from(Model.memoryMarkdown(bot), "utf8");
+    assert.equal(Buffer.compare(fs.readFileSync(path.join(dir, "MEMORY.md")), expected), 0);
+    assert.ok(fs.readFileSync(path.join(dir, "MEMORY.md"), "utf8").includes(text));
+    const topicFile = path.join(dir, "topics", "editor.md");
+    assert.equal(fs.readFileSync(topicFile, "utf8"), Model.topicMarkdown(memoryDoc("editor")));
+    assert.equal(fs.existsSync(path.join(dir, "topics", "old.md")), false); // rewritten, not appended
+  });
+});
+
+test("malformed payload leaves existing topic files intact", async () => {
+  const F = freshAgentFile();
+  F.setPlatform("linux");
+  const sb = sandbox();
+  const memory = { id: "m1", text: "keep me", topic: "editor", origin: "manual", essential: true, at: 0 };
+  const bot = makeBot({ memories: [memory] });
+  const realWritePack = Model.writePack;
+  await withEnv({ XDG_CONFIG_HOME: sb.config, HOME: sb.config }, async () => {
+    const fake = new FakeProcess();
+    assert.equal(await F.write(fake, bot, false), undefined);
+    const dir = path.join(sb.opencode, "bots", "alpha");
+    const topicFile = path.join(dir, "topics", "editor.md");
+    const before = fs.readFileSync(topicFile, "utf8");
+    try {
+      // Model.writePack always includes ARCHIVE; drop it to simulate a truncated payload.
+      Model.writePack = () => "MEM\t" + Model.base64("replacement memory");
+      const err = await F.write(fake, bot, false);
+      assert.ok(typeof err === "string" && err.includes("missing memory payload"), "write must reject a truncated payload");
+    } finally {
+      Model.writePack = realWritePack;
+    }
+    assert.equal(fs.readFileSync(topicFile, "utf8"), before);
+    assert.equal(fs.readFileSync(path.join(dir, "MEMORY.md"), "utf8"), Model.memoryMarkdown(bot));
+  });
+});
+test("removes only the bot's files", async () => {
+  const F = freshAgentFile();
+  F.setPlatform("linux");
+  const sb = sandbox();
+  const alpha = makeBot();
+  const beta = makeBot({ id: "bot-beta", agentId: "beta", name: "Beta" });
+  await withEnv({ XDG_CONFIG_HOME: sb.config, HOME: sb.config }, async () => {
+    const fake = new FakeProcess();
+    assert.equal(await F.write(fake, alpha, true), undefined);
+    assert.equal(await F.write(fake, beta, true), undefined);
+    const agentA = path.join(sb.opencode, "agents", "alpha.md");
+    const agentB = path.join(sb.opencode, "agents", "beta.md");
+    const memoryA = path.join(sb.opencode, "bots", "alpha", "MEMORY.md");
+    const memoryB = path.join(sb.opencode, "bots", "beta", "MEMORY.md");
+    assert.equal(await F.remove(fake, "alpha"), undefined);
+    assert.equal(fs.existsSync(agentA), false);
+    assert.equal(fs.existsSync(memoryA), false);
+    assert.equal(fs.existsSync(agentB), true);
+    assert.equal(fs.existsSync(memoryB), true);
+  });
+});
+
+async function main() {
+  let failed = 0;
+  try {
+    for (const [name, body] of tests) {
+      try {
+        await body();
+        console.log("PASS " + name);
+      } catch (error) {
+        failed += 1;
+        console.error("FAIL " + name + "\n  " + ((error && error.stack) || error));
+      }
+    }
+  } finally {
+    for (const dir of tempDirs) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  console.log((tests.length - failed) + "/" + tests.length + " passed");
+  if (failed > 0) {
+    process.exitCode = 1;
+  }
+}
+
+main();
