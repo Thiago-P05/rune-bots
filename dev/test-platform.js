@@ -8,6 +8,8 @@ const path = require("node:path");
 
 const AGENTFILE = path.resolve(__dirname, "..", "bots", "agentfile.js");
 const AGENTFILE_LUAU = path.resolve(__dirname, "..", "bots", "agentfile.luau");
+const WORKSPACE = path.resolve(__dirname, "..", "bots", "workspace.js");
+const WORKSPACE_LUAU = path.resolve(__dirname, "..", "bots", "workspace.luau");
 const Model = require("../bots/model");
 
 // The backend caches the detected platform, the home folder and the config folder. A fresh module per test keeps
@@ -15,6 +17,13 @@ const Model = require("../bots/model");
 function freshAgentFile() {
   delete require.cache[require.resolve(AGENTFILE)];
   return require(AGENTFILE);
+}
+
+// workspace requires agentfile, so clear both first: the pair must share the same platform selection.
+function freshPair() {
+  freshAgentFile();
+  delete require.cache[require.resolve(WORKSPACE)];
+  return { F: require(AGENTFILE), W: require(WORKSPACE) };
 }
 
 // RunAsync records every spec. `sh` is really executed, so the POSIX scripts and their file effects are tested;
@@ -342,6 +351,100 @@ test("POSIX scripts are identical in the JavaScript and Luau backends", () => {
   for (const name of ["POSIX_HOME", "POSIX_CONFIG", "POSIX_GUARD", "POSIX_WRITE", "POSIX_WRITE_AGENT", "POSIX_REMOVE"]) {
     assert.equal(scriptLiteral(luau, name), scriptLiteral(js, name), name + " must match the JavaScript script");
   }
+});
+
+// --- Workspace path helpers (Task 3) ---
+
+test("workspace.setPlatform delegates to agentfile platform", async () => {
+  const { F, W } = freshPair();
+  W.setPlatform("linux");
+  const fake = new FakeProcess();
+  assert.equal(await F.platform(fake), "linux");
+  assert.equal(fake.specs.length, 0); // the delegation selected the platform, so no probe runs
+});
+
+test("same is case-sensitive on linux", async () => {
+  const { W } = freshPair();
+  W.setPlatform("linux");
+  assert.equal(W.same("/home/A/Bots", "/home/a/bots"), false);
+  assert.equal(W.same("/home/u/bots", "/home/u/bots/"), true);
+  W.setPlatform("windows");
+  assert.equal(W.same("C:\\Users\\A\\Bots", "c:/users/a/bots/"), true);
+});
+
+test("isAbsolute recognizes POSIX paths", async () => {
+  const { W } = freshPair();
+  W.setPlatform("linux");
+  assert.equal(W.isAbsolute("/home/u/bots"), true);
+  assert.equal(W.isAbsolute("~/bots"), false);
+  assert.equal(W.isAbsolute("C:\\bots"), false);
+  W.setPlatform("windows");
+  assert.equal(W.isAbsolute("C:\\bots"), true);
+  assert.equal(W.isAbsolute("\\\\server\\share"), true);
+});
+
+test("join uses a forward slash on linux", async () => {
+  const { W } = freshPair();
+  W.setPlatform("linux");
+  assert.equal(W.join("/home/u", "bots"), "/home/u/bots");
+  assert.equal(W.join("/home/u/", "bots"), "/home/u/bots");
+  W.setPlatform("windows");
+  assert.equal(W.join("C:\\home\\u", "bots"), "C:\\home\\u\\bots");
+  assert.equal(W.join("C:\\home\\u/", "bots"), "C:\\home\\u/bots");
+});
+
+test("defaultRoot on linux", async () => {
+  const { W } = freshPair();
+  W.setPlatform("linux");
+  await withEnv({ HOME: "/home/tester", XDG_CONFIG_HOME: "/tmp/xdg" }, async () => {
+    const fake = new FakeProcess();
+    assert.equal(await W.defaultRoot(fake), "/home/tester/OpenCode Bots");
+  });
+});
+
+test("ensure creates the directory on linux", async () => {
+  const { W } = freshPair();
+  W.setPlatform("linux");
+  const sb = sandbox();
+  const target = path.join(sb.root, "bots", "nested");
+  const fake = new FakeProcess();
+  assert.equal(await W.ensure(fake, target), undefined);
+  assert.equal(fs.existsSync(target), true);
+  assert.ok(fake.specs.every((spec) => spec.program === "sh"));
+  assert.deepEqual(fake.specs[0].args, ["-c", 'mkdir -p "$BOT_DIR"']);
+  assert.equal(fake.specs[0].env.BOT_DIR, target);
+});
+
+test("ensure keeps the PowerShell backend on windows", async () => {
+  const { W } = freshPair();
+  W.setPlatform("windows");
+  const fake = new FakeProcess();
+  assert.equal(await W.ensure(fake, "C:\\Bots"), undefined);
+  assert.equal(fake.specs[0].program, "powershell");
+  assert.ok(fake.specs[0].args.some((arg) => arg.includes("New-Item")));
+});
+
+test("trim only strips the platform separator", async () => {
+  const { W } = freshPair();
+  W.setPlatform("linux");
+  assert.equal(W.trim(" /home/u/bots/ "), "/home/u/bots");
+  assert.equal(W.trim(" /home/u\\bots "), "/home/u\\bots");
+  W.setPlatform("windows");
+  assert.equal(W.trim(" C:\\home\\u\\ "), "C:\\home\\u");
+});
+
+test("workspace path helpers are mirrored in JavaScript and Luau", () => {
+  for (const file of [WORKSPACE, WORKSPACE_LUAU]) {
+    const code = fs.readFileSync(file, "utf8");
+    for (const token of ["setPlatform", "AgentFile.platform", "AgentFile.home", "ENSURE_POSIX", "BOT_DIR", "mkdir -p"]) {
+      assert.ok(code.includes(token), file + " must contain " + token);
+    }
+    assert.ok(/function\s+W\.setPlatform|W\.setPlatform\s*=/.test(code), file + " must export W.setPlatform");
+    assert.ok(/program\s*[:=]\s*["']sh["']/.test(code), file + " must dispatch to sh on POSIX");
+  }
+  const js = fs.readFileSync(WORKSPACE, "utf8");
+  const luau = fs.readFileSync(WORKSPACE_LUAU, "utf8");
+  assert.equal(scriptLiteral(luau, "ENSURE_POSIX"), scriptLiteral(js, "ENSURE_POSIX"));
 });
 
 async function main() {
