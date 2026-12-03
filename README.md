@@ -57,10 +57,23 @@ pauses when the window loses focus.
 ![The Routines tab](bots/docs/images/routines.png)
 
 Routines are OpenCode Automations created from the panel: **daily**, **weekdays**, **weekly**, **every N hours**,
-**once** or a **cron** expression. Each one sends a prompt to the bot's chat on schedule, with **Run now** for testing.
-A hidden `[Routine: …]` marker keeps routine turns out of memory.
+**once** or a **cron** expression. Each one sends a prompt on schedule, with **Run now** for testing, either in the
+bot's chat or in a **subagent** so the run stays out of the transcript (new routines default to the subagent). A hidden
+`[Routine: …]` marker keeps routine turns out of memory.
 
 ![A routine run in the chat](bots/docs/images/routines-run.png)
+
+### A context that fits
+
+The chat stays continuous, but the prompt does not have to carry all of it. The bot settings show **Context** as used
+and limit tokens with a percentage once a reply reports usage; before that the size is unknown.
+
+- **Compact now** summarises the older part of the chat. The bot also does it on its own at about 65 per cent and idle,
+  so a long task does not fail halfway.
+- **Open work** is a per-bot checklist (20 items) that travels in the prompt and in `topics/open-work.md`; add, tick
+  and delete tasks in the settings.
+- **Handoff**: starting a new conversation writes `topics/handoff.md` with the task, the changes and the next step, and
+  the fresh chat gets a pointer to it. Memory is never cleared.
 
 ### Settings › Bots
 
@@ -133,7 +146,7 @@ replace a junction. Details: [Updating](bots/README.md#updating).
 | `bots/agentfile.luau` | PowerShell writer for the agent file and the memory folder |
 | `bots/panel.luau` | Native settings panel: behavior, memory, team, routines |
 | `bots/view.luau` | Sidebar section and the Settings › Bots page |
-| `bots/team.luau` · `bots/chat.luau` · `bots/routines.luau` | Bot-to-bot tools, OpenCode HTTP wrappers, schedules |
+| `bots/team.luau` · `bots/chat.luau` · `bots/routines.luau` | Bot-to-bot tools, OpenCode HTTP wrappers, schedules and where a routine runs |
 | `bots/docs/images/` | The real screenshots and the banner used in this README |
 | `dev/check.ps1` | Loads a plugin in an isolated Rune instance and prints what the host logs about it |
 | `dev/update.ps1` | Downloads the latest release, backs up and replaces the installed plugin |
@@ -146,7 +159,7 @@ replace a junction. Details: [Updating](bots/README.md#updating).
 - [Security](SECURITY.md) — PowerShell file writes and how to report a vulnerability.
 - [Contributing](CONTRIBUTING.md) — license of contributions, locales and the test plan.
 - [Code of conduct](CODE_OF_CONDUCT.md).
-- [Changelog](bots/CHANGELOG.md) — 0.1.0, three review rounds and the legal pass.
+- [Changelog](bots/CHANGELOG.md) — 0.1.0, the unreleased context work, three review rounds and the legal pass.
 
 ## Development
 

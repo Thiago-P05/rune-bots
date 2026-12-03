@@ -10,6 +10,9 @@ export type Deps = {
 	server: any,
 	toast: any,
 	t: (key: string, args: { [string]: any }?) -> string,
+	-- The host's model catalog, for a session's context window. Optional: a caller that only reads and sends can
+	-- leave it out, and contextOf then reports the window as unknown.
+	models: any?,
 }
 
 function C.request(deps: Deps, method: string, path: string, body: any?, timeout: number?): (any?, string?)
@@ -125,6 +128,41 @@ function C.send(deps: Deps, sessionId: string, text: string): string?
 	return err
 end
 
+-- Asks the server to fold the session's history into a summary (POST /api/session/{id}/compact). The official 1.13
+-- build does not serve the endpoint and answers 404: that arrives as an ordinary error, so nothing here depends on it
+-- existing. The caller decides what a failure means; init.luau's proactive check ignores it and the panel shows it.
+function C.compact(deps: Deps, sessionId: string): string?
+	local _, err = C.request(deps, "POST", "/api/session/" .. deps.server:EncodeUri(sessionId) .. "/compact", {})
+	return err
+end
+
+-- What the next prompt costs and how much the model takes: (used, limit) in tokens. `used` is the last step's input
+-- plus both cache halves (what a prompt resends) and `limit` is the model's context window; either is 0 when the host
+-- does not know it, and callers render their own "unknown" instead of guessing.
+function C.contextOf(deps: Deps, session: any): (number, number)
+	if type(session) ~= "table" then
+		return 0, 0
+	end
+	local usage = session.usage
+	local used = 0
+	if type(usage) == "table" then
+		for _, key in { "input", "cacheRead", "cacheWrite" } do
+			local value = usage[key]
+			if type(value) == "number" and value > 0 then
+				used += value
+			end
+		end
+	end
+	local limit = 0
+	if deps.models ~= nil and type(session.providerId) == "string" and type(session.modelId) == "string" then
+		local info = deps.models:Get(session.providerId, session.modelId)
+		if type(info) == "table" and type(info.contextLimit) == "number" then
+			limit = info.contextLimit
+		end
+	end
+	return math.floor(used), math.floor(limit)
+end
+
 function C.stop(deps: Deps, sessionId: string): string?
 	local _, err = C.request(deps, "POST", "/api/session/" .. deps.server:EncodeUri(sessionId) .. "/interrupt")
 	return err
@@ -181,12 +219,21 @@ function C.automations(deps: Deps, directory: string?, version: number): ({ any 
 	return Model.listOf(resource.json), nil
 end
 
-function C.createAutomation(deps: Deps, name: string, prompt: string, trigger: any, sessionId: string, directory: string?): (string?, string?)
+-- A routine whose `runIn` is "subagent" addresses the bot's agent instead of its chat: the host starts an ephemeral
+-- session for the run, so the turn and its tool output never land in the bot's continuous conversation. The chat form
+-- is the original one, kept for existing routines.
+function C.createAutomation(deps: Deps, name: string, prompt: string, trigger: any, sessionId: string, runIn: string?, agentId: string?, directory: string?): (string?, string?)
+	-- A subagent run still needs the bot's session as its parent: the host answers "subagent needs a session to be
+	-- its parent" when the body has no sessionID, whatever the action addresses.
+	local to = { session = sessionId }
+	if runIn == "subagent" and type(agentId) == "string" and agentId ~= "" then
+		to = { subagent = agentId }
+	end
 	local body: any = {
 		name = name,
 		sessionID = sessionId,
 		trigger = trigger,
-		action = { type = "prompt", prompt = prompt, to = { session = sessionId } },
+		action = { type = "prompt", prompt = prompt, to = to },
 	}
 	if type(directory) == "string" and directory ~= "" then
 		body.directory = directory

@@ -9,6 +9,16 @@ R.WEEKDAYS = { "1", "2", "3", "4", "5", "6", "0" } -- cron numbering, Monday fir
 
 export type Schedule = { kind: string, time: string?, weekday: string?, value: string? }
 
+-- Where a routine's prompt goes. "subagent" starts an ephemeral agent session so the run does not fill the bot's
+-- chat; "chat" keeps the old behaviour. A routine stored before this existed has no field, so a missing value reads
+-- as "chat" and only a new routine takes the default.
+R.RUN_IN = { "subagent", "chat" }
+R.DEFAULT_RUN_IN = "subagent"
+
+function R.runInOf(value: string?): string
+	return if value == "subagent" then "subagent" else "chat"
+end
+
 local function hm(time: string?): (number?, number?)
 	local h, m = string.match(time or "", "^%s*(%d%d?):(%d%d)%s*$")
 	local hours, minutes = tonumber(h), tonumber(m)

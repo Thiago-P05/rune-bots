@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Context, open work and handoff
+
+- **Context, not guesswork.** The bot settings show how full the chat is as used / limit tokens and a percentage, read from the session's own usage. Without a report the panel says the size is unknown rather than inventing a number.
+- **Compact now, and on its own.** A row summarises the older part of the chat on demand; the plugin also compacts when the window reaches about 65 per cent and the session is idle, so a long task does not fail halfway through.
+- **Routines in a subagent.** A routine can run in the bot's chat or in a subagent, so its work stays out of the transcript. New routines default to a subagent; routines created before this option keep their chat (`RoutineMeta.runIn`).
+- **Open work.** A checklist per bot (`openWork`, 20 items) is added to the prompt as `## Open work` when it has items and written to `topics/open-work.md`, so it survives a new conversation. The bot settings add, tick and delete tasks.
+- **Handoff.** Starting a new conversation stores a handoff (`handoff`, capped at 4 KB) and writes `topics/handoff.md`; the agent prompt carries a `## Handoff` pointer with the date instead of a copy of the old transcript. Memory is never cleared.
+- **Complete memory writes.** The writer deletes and rewrites every topic file, so `writePack` now includes `handoff.md` and `open-work.md` on every write, along with the existing topic files.
+- i18n 288/288 in both locales.
+
 ## 0.1.0 — 2026-12-01
 
 First public release: persistent bots with one continuous chat each, animated avatars, routines, per-bot memory, sidebar tiles, a per-bot settings panel and the main bot's `bots_*` tools.

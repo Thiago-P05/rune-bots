@@ -71,6 +71,21 @@ routine never stacks the marker.
 
 ![A routine run in the chat](docs/images/routines-run.png)
 
+### A context that fits
+
+The chat stays continuous, but the prompt does not have to carry all of it. The bot settings show **Context** as
+used / limit tokens and a percentage once a reply reports usage; before that the size is unknown.
+
+- **Compact now** asks OpenCode to summarise the older part of the chat. The bot also does it on its own when the
+  window is about 65 per cent full and the chat is idle, so a long task does not fail halfway through.
+- **Routines** can run in **this chat** or in **a subagent**. A subagent keeps the run out of the transcript. New
+  routines start there; a routine created before this option keeps running in the chat.
+- **Open work** is a short checklist that travels with the bot: it is in the prompt, in `topics/open-work.md`, and it
+  survives a new conversation. Add, tick and delete tasks in the bot settings.
+- **Handoff**: starting a new conversation writes `topics/handoff.md` with what the bot was doing, what it changed and
+  what comes next. The new chat gets a pointer to that file instead of a copy of the old transcript, and memory is
+  never cleared.
+
 ### Twenty-three avatars, six states each
 
 ![Avatars](docs/images/avatars.png)
@@ -163,6 +178,10 @@ with the latest release.
   permissions.
 - **Adopt an agent** to turn an existing OpenCode agent into a bot. The original agent is left untouched; the bot gets
   its own `bot-<slug>` agent, chat and memory.
+- **Context** in the bot settings shows how full the chat is; **Compact now** summarises it on demand and the bot does
+  the same by itself before the window fills.
+- **New conversation** writes a handoff first, so the fresh chat opens with the task, the changes and the next step
+  instead of an empty page.
 - **Settings › Bots** holds the gallery, the main bot switch, the bots folder and the appearance options.
 
 ## How memory works
@@ -171,12 +190,16 @@ with the latest release.
 | --- | --- |
 | Memory index | `~/.config/opencode/bots/<agent>/MEMORY.md` |
 | One file per topic | `~/.config/opencode/bots/<agent>/topics/<topic>.md` |
+| Open work | `~/.config/opencode/bots/<agent>/topics/open-work.md` |
+| Handoff to the next chat | `~/.config/opencode/bots/<agent>/topics/handoff.md` |
 | Replaced wording | `~/.config/opencode/bots/<agent>/archive.md` |
 | Agent and prompt | `~/.config/opencode/agents/<agent>.md` |
 
 - A fact with the same topic key replaces the previous one; the old line goes to `archive.md`.
 - The prompt carries a 4 KB budget: the newest essential facts are inlined, the rest are pointers the bot can read.
 - Manual memories are pinned: another bot's note cannot replace or delete what you wrote.
+- Open work and the handoff are capped at 20 tasks and 4 KB. They are plain Markdown, so the next chat reads them
+  instead of the whole transcript.
 - A best-effort pattern check skips a new memory line that looks like a password, token, key, PIN or card number; it is
   not a guarantee. See [PRIVACY.md](PRIVACY.md).
 - Only the user's own messages teach. The review reads the newest 100 messages, so a long turn cannot lose the message
@@ -203,13 +226,13 @@ send that prompt on a schedule. The secret-line check is a best-effort pattern. 
 | --- | --- |
 | `plugin.toml` | Manifest: id `bots`, contract `1.13`, Windows, stores `bots` and `prefs` |
 | `init.luau` | Window half: store, adoption, chat, routines, memory review, `bots_*` tools |
-| `model.luau` | Pure model: bot record, prompts, memory files, secrets, avatars |
+| `model.luau` | Pure model: bot record, prompts, memory files, open work, handoff, secrets, avatars |
 | `agentfile.luau` | PowerShell writer for the agent file and the memory folder |
-| `panel.luau` | Settings panel: behavior, memory, team, routines |
+| `panel.luau` | Settings panel: behavior, memory, team, routines, open work |
 | `view.luau` | Sidebar section and the Settings › Bots page |
 | `team.luau` | Bot-to-bot tools and the activity log |
 | `chat.luau` | Thin wrappers over the OpenCode HTTP API |
-| `routines.luau` | Schedule kinds and labels |
+| `routines.luau` | Schedule kinds, labels and where a routine runs |
 | `locales/` | English and Spanish strings; add every new key to both files |
 | `docs/images/` | The illustrations in this README |
 

@@ -254,7 +254,7 @@ local function newDialog(view: any, _props: DialogProps): UiNode?
 		}),
 		ui.field({ key = "name", editor = editors.name, placeholder = deps.t("config.name") }),
 		ui.field({ key = "description", editor = editors.description, placeholder = deps.t("config.description") }),
-		ui.field({ key = "instructions", editor = editors.instructions, multiline = true, h = 96, placeholder = deps.t("config.instructions.placeholder") }),
+		Panel.multilineField(view, "instructions", editors.instructions, 96, deps.t("config.instructions.placeholder")),
 		Panel.avatarGrid(view, draft.avatar, draft.material, draft.color, function(id: string)
 			draft.avatar = id
 			draft.color = Avatar.defaultColor(id)

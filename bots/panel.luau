@@ -28,13 +28,14 @@ type Editors = {
 	instructions: any,
 	memory: any,
 	search: any,
+	work: any,
 	routineName: any,
 	routinePrompt: any,
 	routineTime: any,
 	routineValue: any,
 }
 local editors: { [string]: Editors } = {}
-type RoutineDraft = { open: boolean, id: string?, kind: string, weekday: string, paused: boolean }
+type RoutineDraft = { open: boolean, id: string?, kind: string, weekday: string, paused: boolean, runIn: string }
 local drafts: { [string]: RoutineDraft } = {}
 local previewState: { [string]: string } = {}
 local modelOptions: { { value: string, label: string } }? = nil
@@ -65,6 +66,7 @@ local function editorsFor(bot: Model.Bot): Editors
 		instructions = make(bot.instructions or ""),
 		memory = make(""),
 		search = make(""),
+		work = make(""),
 		routineName = make(""),
 		routinePrompt = make(""),
 		routineTime = make("09:00"),
@@ -77,7 +79,8 @@ end
 local function draftFor(bot: Model.Bot): RoutineDraft
 	local draft = drafts[bot.id]
 	if draft == nil then
-		draft = { open = false, id = nil, kind = "weekdays", weekday = "1", paused = false }
+		-- New routines run as a subagent (Routines.DEFAULT_RUN_IN): a scheduled turn is noise in the bot's own chat.
+		draft = { open = false, id = nil, kind = "weekdays", weekday = "1", paused = false, runIn = Routines.DEFAULT_RUN_IN }
 		drafts[bot.id] = draft
 	end
 	return draft :: RoutineDraft
@@ -167,6 +170,22 @@ function P.avatarGrid(view: any, current: string, material: string, color: strin
 		table.insert(rows, ui.row({ key = "row" .. tostring(i), gap = 2 }, items))
 	end
 	return ui.col({ gap = 2 }, rows)
+end
+
+-- A multiline field only takes a press on its own text: the host draws the editor at its content height inside the
+-- taller frame, so the rest of the box is inert. The box around it takes the press anywhere and puts the keyboard in
+-- the field, with an I-beam over the whole area. Every multiline field in the plugin goes through here.
+function P.multilineField(view: any, key: string, editor: any, height: number, placeholder: string?): UiNode
+	return ui.box({
+		key = key .. "-hit",
+		w = "full",
+		cursor = "text",
+		onPress = view:Handler(function()
+			editor:Focus()
+		end),
+	}, {
+		ui.field({ key = key, editor = editor, multiline = true, h = height, w = "full", placeholder = placeholder }),
+	})
 end
 
 function P.modelOptions(): { { value: string, label: string } }
@@ -329,7 +348,7 @@ local function behavior(view: any, bot: Model.Bot, ed: Editors): UiNode
 	end
 	local rows = P.flatten({
 		P.wide("instructions", deps.t("config.instructions"), deps.t("config.instructions.editable"), ui.col({ gap = 8, w = "full" }, {
-			ui.field({ key = "instructions", editor = ed.instructions, multiline = true, h = 160, w = "full", placeholder = deps.t("config.instructions.placeholder") }),
+			P.multilineField(view, "instructions", ed.instructions, 160, deps.t("config.instructions.placeholder")),
 			ui.row({ w = "full", justify = "end", gap = 6 }, {
 				ui.button({
 					text = deps.t("config.apply"),
@@ -508,6 +527,81 @@ local function memorySection(view: any, bot: Model.Bot, ed: Editors): UiNode
 	}))
 end
 
+-- Open work: what the bot is carrying from one conversation to the next of the same chat. newConversation writes it
+-- into the record as the handoff brief; this list is where the user keeps it honest.
+local function openWorkSection(view: any, bot: Model.Bot, ed: Editors): UiNode
+	local items: { Model.WorkItem } = bot.openWork or {}
+	local function save(next: { Model.WorkItem })
+		deps.updateBot(bot.id, { openWork = next })
+	end
+	local rows: { UiNode } = {}
+	local full = #items >= Model.OPEN_WORK_LIMIT
+	local add = view:Handler(function()
+		local text = Model.trim(ed.work:Text())
+		-- Model.OPEN_WORK_LIMIT items: the list also bounds the prompt, so it is a shortlist, not a backlog.
+		if text == "" or #items >= Model.OPEN_WORK_LIMIT then
+			return
+		end
+		ed.work:SetText("")
+		local next = table.clone(items)
+		table.insert(next, { id = Model.newId("work-"), text = text, done = false, at = Model.now() })
+		save(next)
+	end)
+	for _, node in P.wide("openWorkAdd", deps.t("config.openWork.add"), nil, ui.row({ gap = 8, w = "full", align = "center" }, {
+		ui.field({ key = "work", editor = ed.work, grow = 1, placeholder = deps.t("config.openWork.add"), onSubmit = add }),
+		ui.button({ text = deps.t("config.openWork.add"), variant = "neutral", disabled = full, onPress = add }),
+	})) do
+		table.insert(rows, node)
+	end
+	for _, item in items do
+		local id = item.id
+		local added = if item.at ~= nil then deps.i18n:Date(item.at, "monthDay") else nil
+		table.insert(rows, ui.row({ key = id, w = "full", gap = 8, align = "center", py = 8 }, {
+			ui.checkbox({
+				key = "done",
+				text = item.text,
+				description = added,
+				checked = item.done == true,
+				grow = 1,
+				label = deps.t("config.openWork.done"),
+				onChange = view:Handler(function(event: UiEvent)
+					local next: { Model.WorkItem } = {}
+					for _, existing in items do
+						if existing.id == id then
+							local copy: Model.WorkItem = table.clone(existing)
+							copy.done = event.checked == true
+							table.insert(next, copy)
+						else
+							table.insert(next, existing)
+						end
+					end
+					save(next)
+				end),
+			}),
+			ui.iconButton({
+				key = "delete",
+				icon = "trash",
+				variant = "ghost",
+				label = deps.t("config.openWork.delete"),
+				help = deps.t("config.openWork.delete"),
+				onPress = view:Handler(function()
+					local next: { Model.WorkItem } = {}
+					for _, existing in items do
+						if existing.id ~= id then
+							table.insert(next, existing)
+						end
+					end
+					save(next)
+				end),
+			}),
+		}))
+	end
+	if #items == 0 then
+		table.insert(rows, ui.row({ key = "empty", w = "full", py = 8 }, { ui.text(deps.t("config.openWork.empty"), NOTE) }))
+	end
+	return ui.settingsList({ title = deps.t("config.openWork") }, rows)
+end
+
 local function automationBelongs(automation: any, bot: Model.Bot): boolean
 	if type(automation) ~= "table" or bot.sessionId == nil then
 		return false
@@ -553,6 +647,7 @@ local function openDraft(bot: Model.Bot, ed: Editors, automation: any?)
 		draft.paused = false
 		draft.kind = "weekdays"
 		draft.weekday = "1"
+		draft.runIn = Routines.DEFAULT_RUN_IN
 		ed.routineName:SetText("")
 		ed.routinePrompt:SetText("")
 		ed.routineTime:SetText("09:00")
@@ -563,12 +658,36 @@ local function openDraft(bot: Model.Bot, ed: Editors, automation: any?)
 		draft.paused = automation.status == "paused"
 		draft.kind = schedule.kind
 		draft.weekday = schedule.weekday or "1"
+		-- routineMeta is where the choice is kept (a host may answer an automation without its action); a routine made
+		-- before the choice existed falls back to how its action addresses the run.
+		local meta: { [string]: Model.RoutineMeta } = bot.routineMeta or {}
+		local stored = meta[automation.id]
+		local action = automation.action
+		local to = if type(action) == "table" then action.to else nil
+		local fromAction = if type(to) == "table" and type(to.subagent) == "string" then "subagent" else "chat"
+		draft.runIn = if stored ~= nil and stored.runIn ~= nil then Routines.runInOf(stored.runIn) else fromAction
 		ed.routineName:SetText(tostring(automation.name or ""))
 		ed.routinePrompt:SetText(routinePrompt(tostring(automation.name or ""), if type(automation.action) == "table" then tostring(automation.action.prompt or "") else "", false))
 		ed.routineTime:SetText(schedule.time or "09:00")
 		ed.routineValue:SetText(schedule.value or "")
 	end
 	deps.changed:Fire()
+end
+
+-- A routine that runs in a subagent addresses the bot's own agent from a child session, so the host accepts it only
+-- if that agent may be started as one (`mode: all`). The agent file is the plugin's to write and one written before
+-- this existed still says `primary`, so a subagent routine rewrites it first. An adopted agent keeps its own file.
+local function writeAgentForSubagent(bot: Model.Bot): boolean
+	if bot.owned ~= true then
+		return true
+	end
+	local err = deps.writeAgent(bot)
+	if err ~= nil then
+		deps.toast:Show({ title = deps.t("toast.error"), description = err, variant = "error" })
+		return false
+	end
+	deps.refreshAgents()
+	return true
 end
 
 local function routineEditor(view: any, bot: Model.Bot, ed: Editors, directory: string?): { UiNode }
@@ -619,10 +738,14 @@ local function routineEditor(view: any, bot: Model.Bot, ed: Editors, directory: 
 			deps.toast:Show({ title = deps.t("toast.error"), description = deps.t("routines.bad." .. tostring(reason)), variant = "error" })
 			return
 		end
+		-- The file has to be on disk before the host is asked: it refuses a subagent target whose agent is primary-only.
+		if draft.runIn == "subagent" and not writeAgentForSubagent(bot) then
+			return
+		end
 		-- OpenCode automations have no update: an edit replaces the routine. Create the replacement first so a
 		-- failed create never destroys the original; only then remove the old one, undoing the new one if that fails.
 		local oldId = draft.id
-		local err, id = Chat.createAutomation(deps, name, routinePrompt(name, prompt, true), trigger, bot.sessionId :: string, directory)
+		local err, id = Chat.createAutomation(deps, name, routinePrompt(name, prompt, true), trigger, bot.sessionId :: string, draft.runIn, bot.agentId, directory)
 		if err then
 			deps.toast:Show({ title = deps.t("toast.error"), description = err, variant = "error" })
 			return
@@ -643,7 +766,10 @@ local function routineEditor(view: any, bot: Model.Bot, ed: Editors, directory: 
 			if oldId ~= nil then
 				meta[oldId] = nil
 			end
-			meta[id] = { kind = kind, time = schedule.time, weekday = schedule.weekday, value = schedule.value }
+			-- The schedule and where it runs are read back by the editor and by the routine list; the record carries
+			-- them because a host may answer an automation without its action.
+			local entry: Model.RoutineMeta = { kind = kind, time = schedule.time, weekday = schedule.weekday, value = schedule.value, runIn = draft.runIn }
+			meta[id] = entry
 			deps.updateBot(bot.id, { routineMeta = meta })
 			draft.id = id
 		end
@@ -653,8 +779,21 @@ local function routineEditor(view: any, bot: Model.Bot, ed: Editors, directory: 
 	end)
 	return P.wide("routineEditor", deps.t(if draft.id then "routines.edit" else "routines.new"), deps.t("routines.new.description"), ui.col({ gap = 8, w = "full" }, {
 		ui.field({ key = "rname", editor = ed.routineName, w = "full", placeholder = deps.t("routines.name") }),
-		ui.field({ key = "rprompt", editor = ed.routinePrompt, multiline = true, h = 90, w = "full", placeholder = deps.t("routines.prompt") }),
+		P.multilineField(view, "rprompt", ed.routinePrompt, 90, deps.t("routines.prompt")),
 		ui.row({ gap = 8, w = "full", align = "center", wrap = true }, scheduleControls),
+		ui.row({ gap = 8, w = "full", align = "center" }, {
+			ui.text(deps.t("routines.runIn"), { size = 12, color = "text-weak" }),
+			ui.select({
+				key = "runIn",
+				value = draft.runIn,
+				options = options("routines.runIn.", Routines.RUN_IN),
+				onChange = view:Handler(function(event: UiEvent)
+					draft.runIn = Routines.runInOf(event.value)
+					deps.changed:Fire()
+				end),
+			}),
+		}),
+		ui.text(deps.t("routines.runIn.help"), NOTE),
 		ui.row({ gap = 6, w = "full", justify = "end" }, {
 			ui.button({
 				text = deps.t("routines.cancel"),
@@ -824,6 +963,17 @@ local function teamSection(view: any, bot: Model.Bot): { UiNode }
 end
 
 local function conversation(view: any, bot: Model.Bot): UiNode
+	-- Read once, in render, so the row and the host's own session stay in step (Sessions:Get registers the dependency).
+	local session = if bot.sessionId ~= nil then deps.sessions:Get(bot.sessionId) else nil
+	local used, limit = Chat.contextOf(deps, session)
+	-- The same line init.luau's background check compacts at, so the number explains when it will act on its own.
+	local contextLine = if used > 0 and limit > 0
+		then deps.t("config.context.value", {
+			percent = string.format("%d", math.floor(used / limit * 100)),
+			used = string.format("%d", used),
+			limit = string.format("%d", limit),
+		})
+		else deps.t("config.context.unknown")
 	local rows: { UiNode } = {
 		ui.settingsRow({ id = "agent", title = deps.t("config.agent", { id = bot.agentId }), description = if bot.owned == true then deps.t("config.owned") else deps.t("config.adopted") }, nil),
 		ui.settingsRow({ id = "session", title = deps.t("config.session", { id = bot.sessionId or "—" }), description = deps.t("config.newConversation.description") }, ui.button({
@@ -833,6 +983,25 @@ local function conversation(view: any, bot: Model.Bot): UiNode
 				deps.newConversation(bot)
 			end),
 		})),
+		ui.settingsRow({ id = "compact", title = deps.t("config.compact"), description = deps.t("config.compact.description") }, ui.button({
+			key = "compact",
+			text = deps.t("config.compact"),
+			variant = "neutral",
+			disabled = session == nil,
+			onPress = view:Handler(function()
+				local id = bot.sessionId
+				if id == nil then
+					return
+				end
+				local err = Chat.compact(deps, id)
+				if err ~= nil then
+					deps.toast:Show({ title = deps.t("toast.error"), description = err, variant = "error" })
+				else
+					deps.toast:Show({ title = deps.t("config.compact.done"), variant = "success" })
+				end
+			end),
+		})),
+		ui.settingsRow({ id = "context", title = deps.t("config.context"), description = contextLine }, nil),
 	}
 	local folder = bot.directory
 	if type(folder) == "string" and folder ~= "" then
@@ -844,7 +1013,6 @@ local function conversation(view: any, bot: Model.Bot): UiNode
 			end),
 		})))
 	end
-	local session = if bot.sessionId ~= nil then deps.sessions:Get(bot.sessionId) else nil
 	local sessionDir = if session ~= nil then session.directory else ""
 	local placed = type(folder) == "string" and folder ~= "" and Workspace.same(sessionDir, folder)
 	if bot.sessionId ~= nil and not placed then
@@ -939,6 +1107,7 @@ function P.render(view: any, bot: Model.Bot, props: PanelProps): UiNode
 		end
 	else
 		table.insert(sections, conversation(view, bot))
+		table.insert(sections, openWorkSection(view, bot, ed))
 	end
 	return ui.col(ROOT, {
 		header(view, bot),

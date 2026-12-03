@@ -30,7 +30,7 @@ return plugin.defineWindow(function(ctx)
 		return i18n:T(key, args)
 	end
 
-	local deps = { server = server, toast = toast, t = t }
+	local deps = { server = server, toast = toast, t = t, models = models }
 	local bots = store:Value("bots", {})
 	local prefs = store:Value("prefs", { selected = nil, sidebarSize = "medium", followPointer = true, defaultMaterial = "solid" })
 	local changed = ctx:CreateSignal()
@@ -808,12 +808,71 @@ return plugin.defineWindow(function(ctx)
 		end
 	end
 
+	-- What a new session must be told so a fresh chat does not start blind: the open work and the facts learned lately.
+	-- It lives in the record, not only in topics/handoff.md, so the agent file carries it; memory itself is only read.
+	-- Returns false when there is nothing to hand off.
+	local function writeHandoff(bot: Model.Bot): boolean
+		local work: { Model.WorkItem } = bot.openWork or {}
+		local open: { Model.WorkItem } = {}
+		for _, item in work do
+			if item.done ~= true and Model.trim(item.text) ~= "" then
+				table.insert(open, item)
+			end
+		end
+		local memories: { Model.Memory } = bot.memories or {}
+		local recent: { Model.Memory } = {}
+		for index = math.max(1, #memories - 9), #memories do
+			table.insert(recent, memories[index])
+		end
+		if #open == 0 and #recent == 0 then
+			return false
+		end
+		local lines: { string } = { "# Handoff", Model.day(Model.now()), "" }
+		if #open > 0 then
+			table.insert(lines, "## Open work")
+			for _, item in open do
+				table.insert(lines, Model.workLine(item))
+			end
+			table.insert(lines, "")
+		end
+		if #recent > 0 then
+			table.insert(lines, "## Recent facts")
+			for _, memory in recent do
+				table.insert(lines, Model.factLine(memory))
+			end
+			table.insert(lines, "")
+		end
+		if #open > 0 then
+			table.insert(lines, "## Next")
+			for _, item in open do
+				table.insert(lines, "- " .. Model.oneLine(item.text))
+			end
+		end
+		local text = table.concat(lines, "\n")
+		-- Model.HANDOFF_LIMIT, the same budget the memory gets: a brief, not a document. A long one is trimmed at a
+		-- line break so the markdown does not end mid-fact.
+		if #text > Model.HANDOFF_LIMIT then
+			local cut = string.sub(text, 1, Model.HANDOFF_LIMIT)
+			local head = string.match(cut, ".*\n")
+			if head ~= nil then
+				text = head
+			else
+				text = cut
+			end
+		end
+		updateBot(bot.id, { handoff = text, handoffAt = Model.now() })
+		-- Written before the session exists: the agent file the new session loads already carries the brief.
+		writeBot(bot.id)
+		return true
+	end
+
 	local function newConversation(bot: Model.Bot)
 		local directory, folderErr = prepareFolder(bot.agentId, bot.name, bot.directory)
 		if folderErr ~= nil or directory == nil then
 			fail(folderErr or t("workspace.notRegistered"))
 			return
 		end
+		writeHandoff(bot)
 		local sessionId, err = Chat.createSession(deps, bot.agentId, directory)
 		if err ~= nil or sessionId == nil then
 			fail(err or t("toast.noSession"))
@@ -1001,6 +1060,32 @@ return plugin.defineWindow(function(ctx)
 		end
 	end)
 
+	-- Proactive compaction: at 65 % of the window the next turn spends its room on the old history, so the bot folds
+	-- it into a summary before the user has to think about it. Never in render, never while a turn runs, and at most
+	-- once every 10 minutes per session; 1.13 may not serve /compact (404) and pcall swallows that quietly.
+	local lastCompact: { [string]: number } = {}
+	task.spawn(function()
+		while not disposed do
+			task.wait(30)
+			for _, bot in getBots() do
+				local id = bot.sessionId
+				local session = if id ~= nil then sessions:Get(id) else nil
+				if id ~= nil and session ~= nil and session.busy ~= true then
+					local used, limit = Chat.contextOf(deps, session)
+					-- Wall-clock seconds: os.clock() is CPU time and barely moves while the app waits between turns.
+					local now = os.time()
+					local last = lastCompact[id]
+					if limit > 0 and used / limit >= 0.65 and (last == nil or now - last > 600) then
+						lastCompact[id] = now
+						pcall(function()
+							Chat.compact(deps, id :: string)
+						end)
+					end
+				end
+			end
+		end
+	end)
+
 	-- The 12 Hz animation clock only runs while the window has focus. The host reports focus changes; probe the signal
 	-- so the plugin also loads on a host without it.
 	local focused = true
@@ -1069,6 +1154,9 @@ return plugin.defineWindow(function(ctx)
 		end,
 		createBot = createBot,
 		applyBehavior = applyBehavior,
+		-- Writes a bot's files now, without the debounced save's wait: the routine editor needs the agent file on
+		-- disk before it asks the host for a subagent automation.
+		writeAgent = writeFiles,
 		removeBot = removeBot,
 		gazeFor = gazeFor,
 		saveBot = saveBot,
