@@ -142,12 +142,14 @@ function F.setPlatform(value: string)
 	end
 end
 
--- PowerShell works on Windows even where Git Bash is installed, so it is the probe; a failed probe means Linux.
+-- PowerShell works on Windows even where Git Bash is installed, so it stays the probe. It is also installed on many
+-- Linux hosts, so the script checks $env:OS and exits non-zero there; a successful launch alone no longer means Windows.
 function F.platform(process: any): string
 	if platform == nil then
 		local out = process:RunAsync({
 			program = "powershell",
-			args = { "-NoProfile", "-NonInteractive", "-Command", "exit 0" },
+			args = { "-NoProfile", "-NonInteractive", "-Command", "exit [int]($env:OS -ne 'Windows_NT')" },
+			timeout = 20,
 		})
 		platform = if out.ok then "windows" else "linux"
 	end
@@ -223,6 +225,7 @@ function F.configDir(process: any): string
 	end
 	local err, text = run(process, POSIX_CONFIG, {})
 	if err ~= nil or text == "" then
+		-- Display text only: configRoot stays unset, so no POSIX script receives a literal "~" as CONFIG_DIR.
 		return "~/.config/opencode"
 	end
 	configRoot = text
@@ -266,7 +269,11 @@ function F.write(process: any, bot: Model.Bot, main: boolean?): string?
 	local isWindows = F.platform(process) == "windows"
 	local env: { [string]: string } = { BOT_ID = bot.agentId }
 	if not isWindows then
-		env.CONFIG_DIR = F.configDir(process)
+		F.configDir(process)
+		if configRoot == nil or configRoot == "" then
+			return "no config folder"
+		end
+		env.CONFIG_DIR = configRoot
 	end
 	local writer = if isWindows then WRITE else POSIX_WRITE
 	local err = runStdin(process, writer, env, Model.writePack(bot))
@@ -292,7 +299,11 @@ function F.remove(process: any, agentId: string): string?
 	local isWindows = F.platform(process) == "windows"
 	local env: { [string]: string } = { BOT_ID = agentId }
 	if not isWindows then
-		env.CONFIG_DIR = F.configDir(process)
+		F.configDir(process)
+		if configRoot == nil or configRoot == "" then
+			return "no config folder"
+		end
+		env.CONFIG_DIR = configRoot
 	end
 	local remover = if isWindows then REMOVE else POSIX_REMOVE
 	return run(process, remover, env)

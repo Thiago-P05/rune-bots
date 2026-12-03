@@ -29,7 +29,7 @@ node "$script_dir/test-platform.js"
 
 # 2. Manifest: exactly Windows and Linux, never macOS.
 require "$plugin_dir/plugin.toml" 'os = ["windows", "linux"]'
-if grep -F 'macos' "$plugin_dir/plugin.toml" >/dev/null; then
+if grep -iF 'macos' "$plugin_dir/plugin.toml" >/dev/null; then
 	fail "plugin.toml must not declare macOS"
 fi
 

@@ -142,12 +142,14 @@ F.setPlatform = function setPlatform(value) {
   }
 };
 
-// PowerShell works on Windows even where Git Bash is installed, so it is the probe; a failed probe means Linux.
+// PowerShell works on Windows even where Git Bash is installed, so it stays the probe. It is also installed on many
+// Linux hosts, so the script checks $env:OS and exits non-zero there; a successful launch alone no longer means Windows.
 F.platform = async function detectPlatform(process) {
   if (platform == null) {
     const out = await process.RunAsync({
       program: "powershell",
-      args: ["-NoProfile", "-NonInteractive", "-Command", "exit 0"],
+      args: ["-NoProfile", "-NonInteractive", "-Command", "exit [int]($env:OS -ne 'Windows_NT')"],
+      timeout: 20,
     });
     platform = out.ok ? "windows" : "linux";
   }
@@ -207,6 +209,7 @@ F.configDir = async function configDir(process) {
   }
   const [err, text] = await run(process, POSIX_CONFIG, {});
   if (err != null || text === "") {
+    // Display text only: configRoot stays unset, so no POSIX script receives a literal "~" as CONFIG_DIR.
     return "~/.config/opencode";
   }
   configRoot = text;
@@ -250,7 +253,11 @@ F.write = async function write(process, bot, main) {
   const isWindows = (await F.platform(process)) === "windows";
   const env = { BOT_ID: bot.agentId };
   if (!isWindows) {
-    env.CONFIG_DIR = await F.configDir(process);
+    await F.configDir(process);
+    if (configRoot == null || configRoot === "") {
+      return "no config folder";
+    }
+    env.CONFIG_DIR = configRoot;
   }
   const [err] = await runStdin(process, isWindows ? WRITE : POSIX_WRITE, env, Model.writePack(bot));
   if (err != null) {
@@ -274,7 +281,11 @@ F.remove = async function remove(process, agentId) {
   const isWindows = (await F.platform(process)) === "windows";
   const env = { BOT_ID: agentId };
   if (!isWindows) {
-    env.CONFIG_DIR = await F.configDir(process);
+    await F.configDir(process);
+    if (configRoot == null || configRoot === "") {
+      return "no config folder";
+    }
+    env.CONFIG_DIR = configRoot;
   }
   const [err] = await run(process, isWindows ? REMOVE : POSIX_REMOVE, env);
   return err;

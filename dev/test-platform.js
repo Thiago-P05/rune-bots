@@ -1,6 +1,7 @@
 "use strict";
 // Fake Process tests for the platform-aware file backend. No test framework: node dev/test-platform.js runs them all.
 const assert = require("node:assert/strict");
+const Module = require("node:module");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -32,9 +33,11 @@ function freshPair() {
 // RunAsync records every spec. `sh` is really executed, so the POSIX scripts and their file effects are tested;
 // PowerShell (and any other program) is stubbed. `responses` can force a program to fail.
 class FakeProcess {
-  constructor(responses = {}) {
+  // `os` simulates $env:OS inside a PowerShell that did start: the probe script exits non-zero off Windows.
+  constructor(responses = {}, options = {}) {
     this.specs = [];
     this.responses = responses;
+    this.os = options.os;
   }
 
   async RunAsync(spec) {
@@ -50,7 +53,18 @@ class FakeProcess {
       }
       return { ok: result.status === 0, stdout: result.stdout, stderr: result.stderr };
     }
-    return { ok: true, stdout: "", stderr: "", ...this.responses[spec.program] };
+    const override = this.responses[spec.program];
+    if (override !== undefined) {
+      return { ok: true, stdout: "", stderr: "", ...override };
+    }
+    const isProbe = spec.program === "powershell"
+      && spec.args.includes("-Command")
+      && typeof spec.args[3] === "string"
+      && spec.args[3].includes("$env:OS -ne 'Windows_NT'");
+    if (isProbe && this.os !== undefined) {
+      return { ok: this.os === "Windows_NT", stdout: "", stderr: "" };
+    }
+    return { ok: true, stdout: "", stderr: "" };
   }
 }
 
@@ -78,6 +92,86 @@ async function withEnv(values, body) {
   }
 }
 
+// init.js needs Rune host modules. Stub only those two imports and capture the deps handed to view.new so the private
+// botsRoot/prepareFolder flow can be driven through startChat with no App service.
+function loadInitDeps(ctx) {
+  let deps;
+  const stubs = {
+    "@opencode/plugin": { defineWindow: (fn) => fn },
+    "./view": { new: (nextDeps) => { deps = nextDeps; return {}; } },
+  };
+  const originalLoad = Module._load;
+  const hadTask = Object.prototype.hasOwnProperty.call(globalThis, "task");
+  const savedTask = globalThis.task;
+  Module._load = function (request, parent, isMain) {
+    if (parent && parent.filename === INIT && Object.prototype.hasOwnProperty.call(stubs, request)) {
+      return stubs[request];
+    }
+    return originalLoad.call(this, request, parent, isMain);
+  };
+  // Background file rewrites must not add process calls to this test's spec list.
+  globalThis.task = { spawn() {}, wait: async () => {} };
+  try {
+    for (const file of [AGENTFILE, WORKSPACE, INIT]) {
+      delete require.cache[require.resolve(file)];
+    }
+    require(INIT)(ctx);
+  } finally {
+    Module._load = originalLoad;
+    delete require.cache[require.resolve(INIT)];
+    if (hadTask) {
+      globalThis.task = savedTask;
+    } else {
+      delete globalThis.task;
+    }
+  }
+  return deps;
+}
+
+function fakeContext(state, processService) {
+  const signal = () => ({ Fire() {}, Version: () => 0 });
+  const services = {
+    Store: {
+      Value: (key, fallback) => ({
+        Get: () => (Object.prototype.hasOwnProperty.call(state, key) ? state[key] : fallback),
+        Set: (value) => { state[key] = value; },
+      }),
+    },
+    I18n: { T: (key) => key },
+    Process: processService,
+    Server: {
+      EncodeUri: (value) => encodeURIComponent(value),
+      RequestAsync: async () => ({ ok: false, error: "stop" }),
+      Resource: () => ({ status: "error", error: "stop" }),
+    },
+  };
+  return {
+    GetService: (name) => {
+      if (name === "App") {
+        throw new Error("no App service");
+      }
+      if (services[name] !== undefined) {
+        return services[name];
+      }
+      return new Proxy({}, { get: () => () => undefined });
+    },
+    CreateSignal: signal,
+    Disposing: { Connect() {} },
+    FocusChanged: { Connect() {} },
+    contract: "1.15",
+    id: "bots",
+    AddSlot() {}, AddPanel() {}, AddDialog() {}, AddSettingsPage() {}, AddCommand() {}, AddMenuItem() {},
+  };
+}
+
+function sectionBetween(code, startText, endText) {
+  const start = code.indexOf(startText);
+  assert.ok(start >= 0, startText + " must be present");
+  const end = code.indexOf(endText, start);
+  assert.ok(end >= 0, endText + " must follow " + startText);
+  return code.slice(start, end);
+}
+
 const tests = [];
 function test(name, body) {
   tests.push([name, body]);
@@ -87,9 +181,29 @@ test("platform defaults to linux when powershell is unavailable", async () => {
   const F = freshAgentFile();
   const fake = new FakeProcess({ powershell: { ok: false, stderr: "not found" } });
   assert.equal(await F.platform(fake), "linux");
-  assert.deepEqual(fake.specs[0].args.slice(0, 3), ["-NoProfile", "-NonInteractive", "-Command"]);
+  assert.equal(fake.specs[0].program, "powershell"); // PowerShell-first, even on Linux
+  assert.deepEqual(fake.specs[0].args, [
+    "-NoProfile", "-NonInteractive", "-Command", "exit [int]($env:OS -ne 'Windows_NT')",
+  ]);
+  assert.equal(fake.specs[0].timeout, 20);
   assert.equal(await F.platform(fake), "linux");
   assert.equal(fake.specs.length, 1); // probed once, then cached
+});
+
+test("a running powershell on a non-Windows OS is classified as linux", async () => {
+  const F = freshAgentFile();
+  const fake = new FakeProcess({}, { os: "Linux" });
+  assert.equal(await F.platform(fake), "linux");
+  assert.equal(fake.specs.length, 1);
+  assert.equal(fake.specs[0].program, "powershell");
+  assert.ok(fake.specs[0].args[3].includes("$env:OS -ne 'Windows_NT'"));
+});
+
+test("the powershell probe still selects windows on Windows_NT", async () => {
+  const F = freshAgentFile();
+  const fake = new FakeProcess({}, { os: "Windows_NT" });
+  assert.equal(await F.platform(fake), "windows");
+  assert.equal(fake.specs[0].program, "powershell");
 });
 
 test("setPlatform(\"windows\") pins the PowerShell backend", async () => {
@@ -150,6 +264,16 @@ function makeBot(overrides = {}) {
     ...overrides,
   };
 }
+
+test("the POSIX display fallback is never passed as CONFIG_DIR", async () => {
+  const F = freshAgentFile();
+  F.setPlatform("linux");
+  F.configDir = async () => "~/.config/opencode"; // only the display string is available
+  const fake = new FakeProcess();
+  assert.equal(await F.write(fake, makeBot(), false), "no config folder");
+  assert.equal(await F.remove(fake, "alpha"), "no config folder");
+  assert.equal(fake.specs.some((spec) => spec.args && spec.args[1] && spec.args[1].includes("CONFIG_DIR")), false);
+});
 
 test("writes memory and agent file on linux", async () => {
   const F = freshAgentFile();
@@ -425,6 +549,36 @@ test("ensure keeps the PowerShell backend on windows", async () => {
   assert.equal(await W.ensure(fake, "C:\\Bots"), undefined);
   assert.equal(fake.specs[0].program, "powershell");
   assert.ok(fake.specs[0].args.some((arg) => arg.includes("New-Item")));
+});
+
+test("saved POSIX root works with no App service before any async refresh", async () => {
+  const sb = sandbox();
+  const saved = path.join(sb.root, "OpenCode Bots");
+  const fake = new FakeProcess({}, { os: "Linux" }); // PowerShell exists, but $env:OS is not Windows_NT
+  const deps = loadInitDeps(fakeContext({ prefs: { botsRoot: saved }, bots: {} }, fake));
+  await deps.startChat({ agentId: "alpha", name: "Alpha" });
+
+  assert.equal(fake.specs[0].program, "powershell"); // probe still first, and classified linux
+  assert.ok(fake.specs[0].args[3].includes("$env:OS -ne 'Windows_NT'"));
+  const mkdir = fake.specs.filter((spec) => spec.program === "sh" && spec.args[1] === 'mkdir -p "$BOT_DIR"');
+  assert.ok(mkdir.length > 0, "the saved POSIX root must reach ensure, not workspace.badRoot");
+  assert.equal(mkdir[0].env.BOT_DIR, saved + "/alpha"); // join used "/", not "\\"
+
+  for (const [file, sections] of [
+    [INIT, [["async function botsRoot()", "async function prepareFolder("], ["async function prepareFolder(", "function fail("]]],
+    [INIT_LUAU, [["local function botsRoot", "local function prepareFolder"], ["local function prepareFolder", "function startChat"]]],
+  ]) {
+    const code = fs.readFileSync(file, "utf8");
+    for (const [start, end] of sections) {
+      const body = sectionBetween(code, start, end);
+      const sync = body.search(/Workspace\.(trim|isAbsolute|join|same)\(/);
+      assert.ok(sync >= 0, file + " " + start + " must use synchronous workspace helpers");
+      assert.ok(body.indexOf("AgentFile.platform") >= 0 && body.indexOf("AgentFile.platform") < sync,
+        file + " " + start + " must resolve the platform before the sync helpers");
+      assert.ok(body.indexOf("Workspace.setPlatform(") >= 0 && body.indexOf("Workspace.setPlatform(") < sync,
+        file + " " + start + " must pin Workspace before the sync helpers");
+    }
+  }
 });
 
 test("trim only strips the platform separator", async () => {

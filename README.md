@@ -150,6 +150,7 @@ replace a junction. Details: [Updating](bots/README.md#updating).
 | `bots/team.luau` · `bots/chat.luau` · `bots/routines.luau` | Bot-to-bot tools, OpenCode HTTP wrappers, schedules and where a routine runs |
 | `bots/docs/images/` | The real screenshots and the banner used in this README |
 | `dev/check.ps1` | Loads a plugin in an isolated Rune instance and prints what the host logs about it |
+| `dev/check.sh` | Dependency-free POSIX checks: platform tests, manifest and both source trees |
 | `dev/update.ps1` | Downloads the latest release, backs up and replaces the installed plugin |
 | `plugin.schema.json` | Schema for `plugin.toml` (editor hint) |
 | `.github/` | Issue and PR templates |
@@ -171,8 +172,14 @@ powershell -ExecutionPolicy Bypass -File dev/check.ps1 -Only bots -Root "$env:TE
 Use a different `-Root` per run. Add `-Exe D:/path/to/opencode-desktop.exe` for the daily build. The isolated instance
 replaces the OpenCode background service while it runs, so do not run it from inside the app you are using.
 
-There are no automated UI tests: load the plugin and look at the app. Keep changes small, Luau `--!strict`, and add
-every user-facing string to both locales.
+On Linux, run the dependency-free backend checks without Rune:
+
+```sh
+sh dev/check.sh
+```
+
+They run `dev/test-platform.js` and verify the manifest and both source trees. There are no automated UI tests: load
+the plugin and look at the app. Keep changes small, Luau `--!strict`, and add every user-facing string to both locales.
 
 ## License
 

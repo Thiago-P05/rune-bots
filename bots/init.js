@@ -53,14 +53,15 @@ module.exports = plugin.defineWindow((ctx) => {
 	// Pin the file and path backends from the host's OS before any bot write. "App" is absent on older hosts, so guard
 	// the read: each backend then keeps its own PowerShell-first probe as the fallback. setPlatform ignores values it
 	// does not know ("macos", "web"), so those also fall back to the probe.
+	let value;
 	try {
 		const app = ctx.GetService("App");
-		const value = app != null ? app.Platform : undefined;
-		AgentFile.setPlatform(value);
-		Workspace.setPlatform(value);
+		value = app != null ? app.Platform : undefined;
 	} catch (e) {
-		// No App service: the existing probe decides the backend.
+		// No App service: the existing probe decides the backend. setPlatform below ignores undefined.
 	}
+	AgentFile.setPlatform(value);
+	Workspace.setPlatform(value);
 
 	Avatar.setImages(ctx.GetService("Images"));
 
@@ -321,6 +322,8 @@ module.exports = plugin.defineWindow((ctx) => {
 	// The parent folder from Settings, or %USERPROFILE%\OpenCode Bots the first time a bot needs one.
 	// Returns [root, err].
 	async function botsRoot() {
+		// App is optional: resolve the shared platform before trim/isAbsolute below, which cannot yield.
+		Workspace.setPlatform(await AgentFile.platform(process));
 		const saved = getPrefs().botsRoot;
 		let root = typeof saved === "string" ? Workspace.trim(saved) : "";
 		if (root === "") {
@@ -344,6 +347,8 @@ module.exports = plugin.defineWindow((ctx) => {
 	// `existing` keeps a bot in the folder it already has when the parent setting changes.
 	// Returns [directory, err].
 	async function prepareFolder(agentId, name, existing) {
+		// Same reason as botsRoot: trim/join/same run before the first async refresh when a root is already saved.
+		Workspace.setPlatform(await AgentFile.platform(process));
 		if (!Workspace.safeChild(agentId)) {
 			return [null, t("workspace.badRoot")];
 		}
