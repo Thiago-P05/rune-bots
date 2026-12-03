@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/anak1n-twelf/rune-bots?label=release)](https://github.com/anak1n-twelf/rune-bots/releases/latest)
 [![OpenCode Rune](https://img.shields.io/badge/OpenCode%20Rune-1.13%2B-6f42c1)](https://github.com/anomalyco/opencode-rune)
-[![Platform](https://img.shields.io/badge/platform-Windows-2ea44f)](bots/README.md#compatibility)
+[![Platform](https://img.shields.io/badge/platform-Windows%2FLinux-2ea44f)](bots/README.md#compatibility)
 
 [Feature tour](#feature-tour) · [Install](#install) · [Install with an agent](#install-with-an-agent) · [Updating](#updating) · [Repository](#repository-layout) · [Docs](#project-docs) · [Español](bots/README.es.md)
 
@@ -88,8 +88,9 @@ folder) and the sidebar appearance: size, pointer-following eyes and the default
    contains it. Never both.
    - Plugins folder: `%APPDATA%\rune-opencode\plugins\bots`.
    - Or the folder you passed to `--plugin-dir`.
-2. Restart Rune. Requirements: **Windows**, **OpenCode Rune 1.13+**, **Side tabs** layout, and `"automations": true`
-   for routines.
+2. Restart Rune. Requirements: **Windows or Linux**, **OpenCode Rune 1.13+**, **Side tabs** layout, and
+   `"automations": true` for routines. Arch is the tested reference Linux distribution; other distros are not blocked.
+
 3. Open **Settings › Bots**, add a bot or adopt an existing agent, and pick a main bot.
 
 Do not copy the plugin into the application directory. Read the full guide in [`bots/README.md`](bots/README.md),
@@ -126,7 +127,8 @@ The agent needs PowerShell and network access; no admin rights. It does not touc
 
 Rune updates the app, not its plugins: a plugin is a folder the host reads at startup. A new release is installed by
 replacing the `bots` folder and reloading (**Settings › Extensions › Plugins › Bots › Reload**). Memory and agent files
-live under `%USERPROFILE%\.config\opencode`, outside the plugin, so they survive. From a checkout:
+live under `%USERPROFILE%\.config\opencode` on Windows or `$XDG_CONFIG_HOME/opencode` (default `$HOME/.config/opencode`) on
+Linux, outside the plugin, so they survive. From a checkout:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File dev/update.ps1 -Check
@@ -143,12 +145,13 @@ replace a junction. Details: [Updating](bots/README.md#updating).
 | `bots/` | The plugin: `plugin.toml`, Luau modules, locales, avatar rigs, screenshots, README (EN/ES), PRIVACY, CHANGELOG |
 | `bots/init.luau` | Window half: store, adoption, chat, routines, memory review, `bots_*` tools |
 | `bots/model.luau` | Pure model: bot record, prompts, memory files, secrets, avatars |
-| `bots/agentfile.luau` | PowerShell writer for the agent file and the memory folder |
+| `bots/agentfile.luau` | File writer for the agent file and the memory folder (PowerShell on Windows, POSIX `sh` on Linux) |
 | `bots/panel.luau` | Native settings panel: behavior, memory, team, routines |
 | `bots/view.luau` | Sidebar section and the Settings › Bots page |
 | `bots/team.luau` · `bots/chat.luau` · `bots/routines.luau` | Bot-to-bot tools, OpenCode HTTP wrappers, schedules and where a routine runs |
 | `bots/docs/images/` | The real screenshots and the banner used in this README |
 | `dev/check.ps1` | Loads a plugin in an isolated Rune instance and prints what the host logs about it |
+| `dev/check.sh` | Dependency-free POSIX checks: platform tests, manifest and both source trees |
 | `dev/update.ps1` | Downloads the latest release, backs up and replaces the installed plugin |
 | `plugin.schema.json` | Schema for `plugin.toml` (editor hint) |
 | `.github/` | Issue and PR templates |
@@ -156,7 +159,7 @@ replace a junction. Details: [Updating](bots/README.md#updating).
 ## Project docs
 
 - [Privacy](bots/PRIVACY.md) — where memory lives, what reaches the model provider, routines and the secret check.
-- [Security](SECURITY.md) — PowerShell file writes and how to report a vulnerability.
+- [Security](SECURITY.md) — Windows and Linux file writes and how to report a vulnerability.
 - [Contributing](CONTRIBUTING.md) — license of contributions, locales and the test plan.
 - [Code of conduct](CODE_OF_CONDUCT.md).
 - [Changelog](bots/CHANGELOG.md) — 0.1.0, the unreleased context work, three review rounds and the legal pass.
@@ -170,8 +173,14 @@ powershell -ExecutionPolicy Bypass -File dev/check.ps1 -Only bots -Root "$env:TE
 Use a different `-Root` per run. Add `-Exe D:/path/to/opencode-desktop.exe` for the daily build. The isolated instance
 replaces the OpenCode background service while it runs, so do not run it from inside the app you are using.
 
-There are no automated UI tests: load the plugin and look at the app. Keep changes small, Luau `--!strict`, and add
-every user-facing string to both locales.
+On Linux, run the dependency-free backend checks without Rune:
+
+```sh
+sh dev/check.sh
+```
+
+They run `dev/test-platform.js` and verify the manifest and both source trees. There are no automated UI tests: load
+the plugin and look at the app. Keep changes small, Luau `--!strict`, and add every user-facing string to both locales.
 
 ## License
 

@@ -9,6 +9,19 @@ const Model = require("./model");
 const W = {};
 
 const ENSURE = "New-Item -ItemType Directory -Force -Path $env:BOT_DIR | Out-Null";
+const ENSURE_POSIX = "mkdir -p \"$BOT_DIR\"";
+
+// The path helpers are synchronous, so they read the platform selected by W.setPlatform or refreshed by the two
+// async helpers. Until then they keep the Windows behaviour they always had.
+let platform = undefined;
+
+function isWin() {
+  return platform !== "linux";
+}
+
+function sep() {
+  return isWin() ? "\\" : "/";
+}
 
 // Lua's string.lower only changes ASCII letters.
 function asciiLower(text) {
@@ -17,12 +30,15 @@ function asciiLower(text) {
 
 // Returns [reason, stdout]: reason is undefined when the process succeeded.
 async function run(process, script, env) {
-  const out = await process.RunAsync({
-    program: "powershell",
-    args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
-    env,
-    timeout: 20,
-  });
+  const spec = isWin()
+    ? {
+        program: "powershell",
+        args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        env,
+        timeout: 20,
+      }
+    : { program: "sh", args: ["-c", script], env, timeout: 20 };
+  const out = await process.RunAsync(spec);
   if (out.ok) {
     return [undefined, out.stdout];
   }
@@ -33,8 +49,19 @@ async function run(process, script, env) {
   return [reason, ""];
 }
 
+// Unknown values are ignored, as in AgentFile.setPlatform.
+W.setPlatform = function setPlatform(value) {
+  if (value === "windows" || value === "linux") {
+    platform = value;
+  }
+  AgentFile.setPlatform(value);
+};
+
 W.same = function same(a, b) {
   function norm(path) {
+    if (!isWin()) {
+      return path.replace(/\/+$/, "");
+    }
     let p = path.replace(/\//g, "\\");
     p = p.replace(/\\+$/, "");
     return asciiLower(p);
@@ -43,6 +70,10 @@ W.same = function same(a, b) {
 };
 
 W.isAbsolute = function isAbsolute(path) {
+  if (!isWin()) {
+    // Only a "/" root is absolute: "~" is not expanded and a drive letter is just a name on Linux.
+    return path.slice(0, 1) === "/";
+  }
   if (/^[A-Za-z]:[\\/]/.test(path)) {
     return true;
   }
@@ -50,11 +81,12 @@ W.isAbsolute = function isAbsolute(path) {
 };
 
 W.join = function join(root, child) {
+  const s = sep();
   const last = root.slice(-1);
-  if (last === "\\" || last === "/") {
+  if (last === s || (isWin() && last === "/")) {
     return root + child;
   }
-  return root + "\\" + child;
+  return root + s + child;
 };
 
 // A folder name safe to append under the bots root: the agent id, which is a slug.
@@ -63,11 +95,12 @@ W.safeChild = function safeChild(name) {
 };
 
 W.defaultRoot = async function defaultRoot(process) {
+  platform = await AgentFile.platform(process);
   const home = await AgentFile.home(process);
   if (home === "") {
     return "";
   }
-  return home + "\\OpenCode Bots";
+  return home + sep() + "OpenCode Bots";
 };
 
 // Creates `path` and any missing parent. The path travels in the environment, not inside the script.
@@ -76,13 +109,14 @@ W.ensure = async function ensure(process, path) {
   if (path === "" || path.includes("\n") || path.includes("\r")) {
     return "bad path";
   }
-  const [err] = await run(process, ENSURE, { BOT_DIR: path });
+  platform = await AgentFile.platform(process);
+  const [err] = await run(process, isWin() ? ENSURE : ENSURE_POSIX, { BOT_DIR: path });
   return err;
 };
 
 W.trim = function trim(path) {
   let text = Model.trim(path);
-  text = text.replace(/[\\/]+$/, "");
+  text = text.replace(isWin() ? /[\\/]+$/ : /\/+$/, "");
   return text;
 };
 

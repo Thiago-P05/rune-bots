@@ -24,6 +24,23 @@ return plugin.defineWindow(function(ctx)
 	local process = ctx:GetService("Process")
 	local models = ctx:GetService("Models")
 	local system = ctx:GetService("System")
+
+	-- Pin the file and path backends from the host's OS before any bot write. "App" is absent on older hosts, so guard
+	-- the read: each backend then keeps its own PowerShell-first probe as the fallback. setPlatform ignores values it
+	-- does not know ("macos", "web"), so those also fall back to the probe.
+	local ok, value = pcall(function()
+		local app = ctx:GetService("App")
+		return if app ~= nil then (app :: any).Platform else nil
+	end)
+	if not ok then
+		-- No App service: the existing probe decides the backend. setPlatform below ignores nil.
+		value = nil
+	end
+	if type(value) == "string" then
+		AgentFile.setPlatform(value :: string)
+		Workspace.setPlatform(value :: string)
+	end
+
 	Avatar.setImages(ctx:GetService("Images"))
 
 	local function t(key: string, args: { [string]: any }?): string
@@ -268,6 +285,8 @@ return plugin.defineWindow(function(ctx)
 
 	-- The parent folder from Settings, or %USERPROFILE%\OpenCode Bots the first time a bot needs one.
 	local function botsRoot(): (string?, string?)
+		-- App is optional: resolve the shared platform before trim/isAbsolute below, which cannot yield.
+		Workspace.setPlatform(AgentFile.platform(process))
 		local saved = getPrefs().botsRoot
 		local root = if type(saved) == "string" then Workspace.trim(saved) else ""
 		if root == "" then
@@ -290,6 +309,8 @@ return plugin.defineWindow(function(ctx)
 	-- Makes <root>\<agentId>, registers it, and refuses it when OpenCode still calls a parent the project.
 	-- `existing` keeps a bot in the folder it already has when the parent setting changes.
 	local function prepareFolder(agentId: string, name: string, existing: string?): (string?, string?)
+		-- Same reason as botsRoot: trim/join/same run before the first async refresh when a root is already saved.
+		Workspace.setPlatform(AgentFile.platform(process))
 		if not Workspace.safeChild(agentId) then
 			return nil, t("workspace.badRoot")
 		end
