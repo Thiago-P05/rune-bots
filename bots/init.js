@@ -1,0 +1,1461 @@
+const Utf8 = require("./utf8");
+// Bots: persistent bots built on OpenCode agents, after Rakazo and OpenBot. A bot is an agent with a face, one
+// continuous session (opened in the main view), a memory, skills and routines (OpenCode automations). The plugin adds
+// an icon-only left-sidebar section, a settings-style panel per bot, a new-bot dialog and a settings page.
+
+const plugin = require("@opencode/plugin");
+const Model = require("./model");
+const Chat = require("./chat");
+const View = require("./view");
+const Avatar = require("./avatar");
+const AgentFile = require("./agentfile");
+const Workspace = require("./workspace");
+const Team = require("./team");
+
+const PANEL = "bots";
+
+// Seconds on a monotonic clock for animation and burst timing (the Luau code used os.clock).
+function clock() {
+	return Utf8.clock();
+}
+
+// Cuts `text` to at most `limit` UTF-8 bytes, never inside a character. Returns the whole text when it already fits.
+function cutBytes(text, limit) {
+	let bytes = 0;
+	let out = "";
+	for (const ch of text) {
+		const code = ch.codePointAt(0);
+		const size = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+		if (bytes + size > limit) {
+			break;
+		}
+		bytes += size;
+		out += ch;
+	}
+	return out;
+}
+
+/**
+ * @typedef {{ state: string, since: number, prev: string | null, prevAge: number, changed: number, busySince: number, wasBusy: boolean }} Live
+ */
+
+module.exports = plugin.defineWindow((ctx) => {
+	const i18n = ctx.GetService("I18n");
+	const server = ctx.GetService("Server");
+	const layout = ctx.GetService("Layout");
+	const store = ctx.GetService("Store");
+	const toast = ctx.GetService("Toast");
+	const sessions = ctx.GetService("Sessions");
+	const process = ctx.GetService("Process");
+	const models = ctx.GetService("Models");
+	const system = ctx.GetService("System");
+	Avatar.setImages(ctx.GetService("Images"));
+
+	function t(key, args) {
+		return i18n.T(key, args);
+	}
+
+	const deps = { server, toast, t, models };
+	const bots = store.Value("bots", {});
+	const prefs = store.Value("prefs", { sidebarSize: "medium", followPointer: true, defaultMaterial: "solid" });
+	const changed = ctx.CreateSignal();
+	let agentsVersion = 0;
+	const anim = ctx.CreateSignal();
+	let disposed = false;
+	ctx.Disposing.Connect(() => {
+		disposed = true;
+	});
+
+	function getBots() {
+		const value = bots.Get();
+		return typeof value === "object" && value !== null ? value : {};
+	}
+
+	function setBots(nextBots) {
+		bots.Set(nextBots);
+		changed.Fire();
+	}
+
+	// A record written by an older build or hand-edited may miss fields; fill them once on load so render never indexes
+	// undefined. The store is written back only when something actually changed.
+	function normalizeBots() {
+		const all = getBots();
+		const nextBots = {};
+		let dirty = false;
+		for (const [id, value] of Object.entries(all)) {
+			if (typeof value !== "object" || value === null) {
+				dirty = true;
+				continue;
+			}
+			const bot = { ...value };
+			if (typeof bot.name !== "string") {
+				bot.name = id;
+				dirty = true;
+			}
+			if (typeof bot.avatarId !== "string" || !Model.AVATARS.includes(bot.avatarId)) {
+				bot.avatarId = "cat";
+				dirty = true;
+			}
+			if (typeof bot.color !== "string") {
+				bot.color = Avatar.defaultColor(bot.avatarId);
+				dirty = true;
+			}
+			if (typeof bot.createdAt !== "number") {
+				bot.createdAt = Model.now();
+				dirty = true;
+			}
+			if (typeof bot.memories !== "object" || bot.memories === null) {
+				bot.memories = [];
+				dirty = true;
+			}
+			// Bots created before bases existed keep base undefined; they inherit Build like new bots.
+			if (bot.owned === true && bot.base !== "build" && bot.base !== "plan") {
+				bot.base = "build";
+				dirty = true;
+			}
+			nextBots[id] = bot;
+		}
+		if (dirty) {
+			setBots(nextBots);
+		}
+	}
+	normalizeBots();
+
+	function getPrefs() {
+		const value = prefs.Get();
+		return typeof value === "object" && value !== null ? value : {};
+	}
+
+	function setPref(key, value) {
+		const nextPrefs = { ...getPrefs() };
+		nextPrefs[key] = value;
+		prefs.Set(nextPrefs);
+		changed.Fire();
+	}
+
+	function selectedBot() {
+		const all = getBots();
+		const id = getPrefs().selected;
+		if (typeof id === "string" && all[id] != null) {
+			return all[id];
+		}
+		const first = Object.values(all)[0];
+		return first ?? null;
+	}
+
+	function updateBot(id, patch) {
+		const all = getBots();
+		const current = all[id];
+		if (current == null) {
+			return;
+		}
+		const nextBot = { ...current };
+		for (const [key, value] of Object.entries(patch)) {
+			nextBot[key] = value;
+		}
+		const nextBots = { ...all };
+		nextBots[id] = nextBot;
+		setBots(nextBots);
+	}
+
+	// Layout.OpenSession is fork-only: the official Rune 1.15 reports the same contract but has no such method. Probe
+	// the call so the plugin stays natural to both hosts.
+	function openSession(id) {
+		try {
+			layout.OpenSession(id);
+			return true;
+		} catch (e) {
+			return false;
+		}
+	}
+
+	// The official host exposes Tabs.Open, which opens/focuses a session tab and closes Settings; Layout.OpenSession is
+	// fork-only. Prefer Tabs so clicking a bot always lands in its chat.
+	function openTab(id) {
+		let tabs;
+		try {
+			tabs = ctx.GetService("Tabs");
+		} catch (e) {
+			return false;
+		}
+		if (tabs == null || typeof tabs.Open !== "function") {
+			return false;
+		}
+		let opened = true;
+		let tabId;
+		try {
+			tabId = tabs.Open({ sessionId: id, focus: true });
+		} catch (e) {
+			opened = false;
+		}
+		return opened && tabId != null;
+	}
+
+	function openChat(bot) {
+		setPref("selected", bot.id);
+		if (bot.sessionId != null && openTab(bot.sessionId)) {
+			// The bot's settings tab is listed beside its chat without taking the view (Rakazo's right-hand panel).
+			try {
+				layout.OpenPanel(PANEL, { sessionId: bot.sessionId, background: true });
+			} catch (e) {
+				// Panel listing is cosmetic; the chat is already open.
+			}
+		} else if (bot.sessionId != null && openSession(bot.sessionId)) {
+			try {
+				layout.OpenPanel(PANEL, { sessionId: bot.sessionId, background: true });
+			} catch (e) {
+				// Same as above.
+			}
+		} else {
+			let openedPanel = false;
+			if (bot.sessionId != null) {
+				try {
+					layout.OpenPanel(PANEL, { sessionId: bot.sessionId });
+					openedPanel = true;
+				} catch (e) {
+					openedPanel = false;
+				}
+			}
+			if (!openedPanel) {
+				layout.OpenPanel(PANEL);
+			}
+		}
+	}
+
+	async function writeFiles(bot) {
+		const memories = bot.memories;
+		if (memories != null) {
+			const compacted = Model.compact(memories);
+			if (compacted !== memories) {
+				const copy = { ...bot };
+				copy.memories = compacted;
+				updateBot(bot.id, { memories: compacted });
+				bot = copy;
+			}
+		}
+		return await AgentFile.write(process, bot, getPrefs().mainBot === bot.id);
+	}
+
+	// Serializes writes per bot: never two at once for the same id. A request that arrives while one runs marks the id
+	// dirty; when it finishes, the latest record (re-read from the store) is written again. `fallback` covers a bot
+	// created but not stored yet.
+	const writing = {};
+	const pendingWriteBots = {};
+	async function writeBot(id, fallback) {
+		if (writing[id]) {
+			pendingWriteBots[id] = true;
+			return null;
+		}
+		writing[id] = true;
+		let err = null;
+		let explicit = fallback;
+		do {
+			pendingWriteBots[id] = false;
+			let bot = getBots()[id];
+			if (bot == null && explicit != null) {
+				bot = explicit;
+				explicit = null;
+			}
+			if (bot == null) {
+				break;
+			}
+			err = await writeFiles(bot);
+		} while (pendingWriteBots[id]);
+		delete writing[id];
+		return err;
+	}
+
+	function refreshAgents() {
+		agentsVersion += 1;
+		changed.Fire();
+	}
+
+	// The parent folder from Settings, or %USERPROFILE%\OpenCode Bots the first time a bot needs one.
+	// Returns [root, err].
+	async function botsRoot() {
+		const saved = getPrefs().botsRoot;
+		let root = typeof saved === "string" ? Workspace.trim(saved) : "";
+		if (root === "") {
+			root = await Workspace.defaultRoot(process);
+			if (root === "") {
+				return [null, t("workspace.noHome")];
+			}
+			const err = await Workspace.ensure(process, root);
+			if (err != null) {
+				return [null, err];
+			}
+			setPref("botsRoot", root);
+		}
+		if (!Workspace.isAbsolute(root)) {
+			return [null, t("workspace.badRoot")];
+		}
+		return [root, null];
+	}
+
+	// Makes <root>\<agentId>, registers it, and refuses it when OpenCode still calls a parent the project.
+	// `existing` keeps a bot in the folder it already has when the parent setting changes.
+	// Returns [directory, err].
+	async function prepareFolder(agentId, name, existing) {
+		if (!Workspace.safeChild(agentId)) {
+			return [null, t("workspace.badRoot")];
+		}
+		let directory = typeof existing === "string" ? Workspace.trim(existing) : "";
+		if (directory === "") {
+			const [root, rootErr] = await botsRoot();
+			if (rootErr != null || root == null) {
+				return [null, rootErr];
+			}
+			directory = Workspace.join(root, agentId);
+		}
+		const made = await Workspace.ensure(process, directory);
+		if (made != null) {
+			return [null, made];
+		}
+		const [loc, locErr] = await Chat.location(deps, directory);
+		if (locErr != null || loc == null) {
+			return [null, locErr ?? t("workspace.notRegistered")];
+		}
+		const own = Workspace.same(loc.projectDirectory, directory) || Workspace.same(loc.canonical, directory);
+		if (!own) {
+			const parent = loc.projectDirectory !== "" ? loc.projectDirectory : loc.canonical;
+			if (parent === "") {
+				return [null, t("workspace.notRegistered")];
+			}
+			return [null, t("workspace.notOwn", { parent })];
+		}
+		if (loc.projectId !== "") {
+			await Chat.renameProject(deps, loc.projectId, name);
+		}
+		return [directory, null];
+	}
+
+	function fail(message) {
+		toast.Show({ title: t("toast.error"), description: message, variant: "error" });
+	}
+
+	async function startChat(bot) {
+		const [directory, folderErr] = await prepareFolder(bot.agentId, bot.name, bot.directory);
+		if (folderErr != null || directory == null) {
+			toast.Show({ title: t("toast.error"), description: folderErr ?? t("workspace.notRegistered"), variant: "error" });
+			return;
+		}
+		const [sessionId, err] = await Chat.createSession(deps, bot.agentId, directory);
+		if (err != null || sessionId == null) {
+			toast.Show({ title: t("toast.error"), description: err ?? t("toast.noSession"), variant: "error" });
+			return;
+		}
+		await Chat.renameSession(deps, sessionId, bot.name);
+		const all = getBots();
+		const nextBots = { ...all };
+		const updated = { ...bot };
+		updated.sessionId = sessionId;
+		updated.directory = directory;
+		nextBots[bot.id] = updated;
+		setBots(nextBots);
+		openChat(updated);
+	}
+
+	/** @type {Record<string, Live>} */
+	const live = {};
+	let hovered = null;
+
+	function liveOf(bot) {
+		let entry = live[bot.id];
+		if (entry == null) {
+			const now = clock();
+			entry = { state: "idle", since: now, prev: null, prevAge: 0, changed: now - 10, busySince: 0, wasBusy: false };
+			live[bot.id] = entry;
+		}
+		return entry;
+	}
+
+	function setState(entry, state, now) {
+		if (entry.state !== state) {
+			entry.prev = entry.state;
+			entry.prevAge = now - entry.since;
+			entry.state = state;
+			entry.since = now;
+			entry.changed = now;
+		}
+	}
+
+	// The bot's state from its session: waiting while it needs the user, thinking then working while a turn runs,
+	// done for a while after it, blocked when the turn failed, idle otherwise. "waiting" needs the detailed status
+	// (1.15+); on 1.13 the busy and lastErrorStatus pair drives the rest as before.
+	function tickLive() {
+		const now = clock();
+		for (const bot of Object.values(getBots())) {
+			const entry = liveOf(bot);
+			const session = bot.sessionId != null ? sessions.Get(bot.sessionId) : null;
+			const status = session != null && typeof session.status === "string" ? session.status : null;
+			const waiting = status === "waiting-permission" || status === "waiting-question";
+			const busy = session != null && (session.busy === true || status === "busy");
+			if (waiting) {
+				if (!entry.wasBusy) {
+					entry.busySince = now;
+				}
+				setState(entry, "waiting", now);
+			} else if (busy) {
+				// A turn resuming after a permission or a question starts its thinking beat again.
+				if (!entry.wasBusy || entry.state === "waiting") {
+					entry.busySince = now;
+				}
+				setState(entry, now - entry.busySince < 2.2 ? "thinking" : "working", now);
+			} else if (entry.wasBusy) {
+				const failed = status === "error" || (session != null && session.lastErrorStatus != null);
+				setState(entry, failed ? "blocked" : "done", now);
+			} else if (status === "error") {
+				setState(entry, "blocked", now);
+			} else if (entry.state === "waiting") {
+				setState(entry, "idle", now);
+			} else if (entry.state === "done" && now - entry.since > 8) {
+				setState(entry, "idle", now);
+			}
+			entry.wasBusy = busy || waiting;
+		}
+	}
+
+	function statusOf(bot) {
+		return liveOf(bot).state;
+	}
+
+	// Five clicks inside 1.2 s celebrate with the avatar's own `done` pose (spin, lift, ribbons).
+	const bursts = {};
+	function bumpBot(id) {
+		const now = clock();
+		let burst = bursts[id];
+		if (burst == null || now - burst.last > 2.0) {
+			burst = { count: 0, last: now, untilAt: 0 };
+		}
+		burst.count += 1;
+		burst.last = now;
+		if (burst.count >= 4 && burst.untilAt <= now) {
+			burst.count = 0;
+			burst.untilAt = now + 2.5;
+		}
+		bursts[id] = burst;
+		anim.Fire();
+	}
+
+	// Returns [state, age, blend]: the view reads it as `const [state, age, blend] = deps.animation(bot)`.
+	function animation(bot) {
+		const now = clock();
+		const burst = bursts[bot.id];
+		if (burst != null && burst.untilAt > now) {
+			return ["done", now - (burst.untilAt - 2.5), null];
+		}
+		const entry = liveOf(bot);
+		let blend = null;
+		if (entry.prev != null && now - entry.changed < 0.4) {
+			blend = { state: entry.prev, mood: "neutral", age: entry.prevAge, t: (now - entry.changed) / 0.4 };
+		}
+		return [entry.state, now - entry.since, blend];
+	}
+
+	// Where the pointer is over the bots row: which bot and which of its 3x3 cells. Rune reports only enter and leave,
+	// so each tile is split into cells and the eyes follow the cell the pointer is in; the other bots look toward it.
+	let pointer = null;
+	function setHover(id, x, y) {
+		if (id == null) {
+			if (pointer != null) {
+				pointer = null;
+				hovered = null;
+				anim.Fire();
+			}
+			return;
+		}
+		pointer = { id, x: x ?? 0, y: y ?? 0 };
+		hovered = id;
+		anim.Fire();
+	}
+
+	// The pointer over the bots section but not on a tile (the space around and between the bots, the heading). The
+	// section-wide grid calls this; kept apart from `pointer` so a tile's leave and a band cell's enter, which can
+	// arrive in either order, never cancel each other. The key identifies the cell, so a stale leave cannot clear a
+	// newer enter.
+	let band = null;
+	function setBand(x, y, key) {
+		if (x == null) {
+			if (key == null || (band != null && band.key === key)) {
+				band = null;
+				anim.Fire();
+			}
+			return;
+		}
+		band = { key: key ?? "", x, y: y ?? 0 };
+		anim.Fire();
+	}
+
+	// Only the tile that owns the pointer may clear it: moving between two cells fires leave and enter, and the leave
+	// of the old cell must not undo the enter of the new one.
+	function clearHover(id) {
+		if (pointer != null && pointer.id === id) {
+			pointer = null;
+			hovered = null;
+			anim.Fire();
+		}
+	}
+
+	// `order` is the list of bot ids in the row, left to right.
+	function gazeFor(bot, order) {
+		if (getPrefs().followPointer === false) {
+			return null;
+		}
+		const at = pointer;
+		if (at == null) {
+			const over = band;
+			if (over == null) {
+				return null;
+			}
+			// The tiles are one horizontal line: a bot looks toward the band cell from its own place on that line,
+			// so the eyes reach the pointer in the empty space instead of only on the bot itself.
+			// Positions are 1-based, as in the Luau source, so `index === 0` means "not in the row".
+			let index = 0;
+			for (let position = 0; position < order.length; position++) {
+				if (order[position] === bot.id) {
+					index = position + 1;
+				}
+			}
+			if (index === 0 || order.length === 0) {
+				return null;
+			}
+			const centre = ((index - 0.5) / order.length) * 2 - 1;
+			const dx = (over.x - centre * 0.8) * 0.9;
+			return {
+				x: Math.max(-1, Math.min(1, dx)),
+				y: over.y * 0.7,
+				weight: 0.7,
+			};
+		}
+		if (at.id === bot.id) {
+			return { x: at.x, y: at.y, weight: 1 };
+		}
+		let mine = 0;
+		let theirs = 0;
+		for (let position = 0; position < order.length; position++) {
+			const id = order[position];
+			if (id === bot.id) {
+				mine = position + 1;
+			} else if (id === at.id) {
+				theirs = position + 1;
+			}
+		}
+		if (mine === 0 || theirs === 0) {
+			return null;
+		}
+		return { x: theirs > mine ? 0.9 : -0.9, y: at.y * 0.5, weight: 0.8 };
+	}
+
+	// Waits until the server lists an agent whose file was just written (OpenCode watches its agents folder).
+	async function waitAgent(id) {
+		for (let attempt = 0; attempt < 20; attempt++) {
+			server.Invalidate("/api/agent");
+			const [json] = await Chat.request(deps, "GET", "/api/agent");
+			for (const agent of Model.listOf(json)) {
+				if (typeof agent === "object" && agent !== null && agent.id === id) {
+					return true;
+				}
+			}
+			await task.wait(0.5);
+		}
+		return false;
+	}
+
+	// Creates an owned bot: writes its files, waits for OpenCode to load the agent, then opens its session (or moves
+	// spec.sessionId, an existing chat, onto the new agent). Async: it waits for the agent to load.
+	async function createBot(spec) {
+		const all = getBots();
+		// An agent that already answers on /api/agent (made by hand, or a bot file from another install) is taken too:
+		// its file must not be overwritten.
+		const taken = {};
+		for (const key of Object.keys(all)) {
+			taken[key] = true;
+		}
+		server.Invalidate("/api/agent");
+		const [json] = await Chat.request(deps, "GET", "/api/agent");
+		for (const agent of Model.listOf(json)) {
+			if (typeof agent === "object" && agent !== null && typeof agent.id === "string") {
+				taken[agent.id] = true;
+			}
+		}
+		const id = Model.slug(spec.name, taken);
+		const base = spec.base ?? "build";
+		const bot = {
+			id,
+			agentId: id,
+			base,
+			sessionId: null,
+			name: spec.name,
+			avatarId: spec.avatarId,
+			color: spec.color,
+			material: spec.material,
+			owned: true,
+			description: spec.description ? spec.description : spec.name,
+			instructions: spec.instructions,
+			model: spec.model,
+			permission: spec.permission ?? (base === "plan" ? "readonly" : "ask"),
+			skillsMode: "all",
+			skills: [],
+			memories: spec.memories ?? [],
+			history: [],
+			routineMeta: spec.routineMeta ?? {},
+			createdAt: spec.createdAt ?? Model.now(),
+		};
+		const writeErr = await writeBot(id, bot);
+		if (writeErr != null) {
+			fail(writeErr);
+			return null;
+		}
+		if (!(await waitAgent(id))) {
+			fail(t("toast.agentNotLoaded"));
+			return null;
+		}
+		if (typeof spec.sessionId === "string") {
+			const moveErr = await Chat.setAgent(deps, spec.sessionId, id);
+			if (moveErr != null) {
+				fail(moveErr);
+				return null;
+			}
+			bot.sessionId = spec.sessionId;
+		} else {
+			const [directory, folderErr] = await prepareFolder(id, spec.name, null);
+			if (folderErr != null || directory == null) {
+				fail(folderErr ?? t("workspace.notRegistered"));
+				const saved = { ...getBots() };
+				saved[id] = bot;
+				setBots(saved);
+				refreshAgents();
+				if (!spec.quiet) {
+					setPref("selected", id);
+				}
+				return bot;
+			}
+			bot.directory = directory;
+			const [sessionId, err] = await Chat.createSession(deps, id, directory);
+			if (err != null || sessionId == null) {
+				fail(err ?? t("toast.noSession"));
+				return null;
+			}
+			await Chat.renameSession(deps, sessionId, spec.name);
+			bot.sessionId = sessionId;
+		}
+		const nextBots = { ...getBots() };
+		nextBots[id] = bot;
+		setBots(nextBots);
+		refreshAgents();
+		if (!spec.quiet) {
+			setPref("selected", id);
+		}
+		return bot;
+	}
+
+	// A bot adopted before adoption made copies: turn it into an owned one, keeping its chat, memory and routines.
+	async function makeEditable(bot) {
+		const [agentFound] = await Chat.agent(deps, bot.agentId);
+		const agent = agentFound ?? {};
+		const made = await createBot({
+			name: bot.name,
+			description: Model.agentDescription(agent),
+			instructions: Model.agentInstructions(agent),
+			model: Model.agentModel(agent),
+			avatarId: bot.avatarId,
+			color: bot.color,
+			material: bot.material,
+			memories: bot.memories,
+			routineMeta: bot.routineMeta,
+			sessionId: bot.sessionId,
+			createdAt: bot.createdAt,
+		});
+		if (made != null) {
+			const nextBots = { ...getBots() };
+			delete nextBots[bot.id];
+			setBots(nextBots);
+			setPref("selected", made.id);
+		}
+		return made;
+	}
+
+	// Saves a bot and rewrites its files shortly after, once for a burst of edits.
+	const pendingWrite = {};
+	const pendingRename = {};
+	function saveBot(id, patch, quiet) {
+		const before = getBots()[id];
+		if (before == null) {
+			return;
+		}
+		if (patch.instructions != null && patch.instructions !== before.instructions && (before.instructions ?? "") !== "") {
+			const history = [...(before.history ?? [])];
+			history.unshift({ text: before.instructions ?? "", at: Model.now() });
+			while (history.length > 10) {
+				history.pop();
+			}
+			patch.history = history;
+		}
+		updateBot(id, patch);
+		if (patch.name != null && patch.name !== before.name) {
+			pendingRename[id] = true;
+		}
+		if (pendingWrite[id]) {
+			return;
+		}
+		pendingWrite[id] = true;
+		task.spawn(async () => {
+			await task.wait(0.6);
+			delete pendingWrite[id];
+			const bot = getBots()[id];
+			if (bot == null) {
+				return;
+			}
+			if (pendingRename[id]) {
+				delete pendingRename[id];
+				const directory = bot.directory;
+				const loc = typeof directory === "string" && directory !== "" ? (await Chat.location(deps, directory))[0] : null;
+				if (
+					loc != null &&
+					typeof directory === "string" &&
+					(Workspace.same(loc.projectDirectory, directory) || Workspace.same(loc.canonical, directory))
+				) {
+					await Chat.renameProject(deps, loc.projectId, bot.name);
+				}
+				if (bot.sessionId != null) {
+					await Chat.renameSession(deps, bot.sessionId, bot.name);
+				}
+			}
+			const err = await writeBot(id);
+			server.Invalidate("/api/agent");
+			refreshAgents();
+			if (err != null) {
+				fail(err);
+			} else if (!quiet) {
+				toast.Show({ title: t("toast.saved"), variant: "success" });
+			}
+		});
+	}
+
+	// Memory (Rakazo's MEMORY.md, OpenBot's agent memories). A topic key rewrites that fact and archives the old
+	// line. Origin "manual" is the user's; automatic review and other bots do not replace or delete it.
+	// Returns [saved, reason] with reason "secret" | "empty" | "protected".
+	function addMemory(id, text, origin, by, topic) {
+		const bot = getBots()[id];
+		if (bot == null) {
+			return [false, "empty"];
+		}
+		const [memories, archive, reason] = Model.remember(bot.memories ?? [], bot.archive ?? [], text, origin, topic, by);
+		if (memories == null) {
+			return [false, reason];
+		}
+		saveBot(id, { memories, archive }, origin !== "manual");
+		return [true, null];
+	}
+
+	// Returns [saved, reason] with reason "empty" | "protected" | null.
+	function editMemory(id, memoryId, patch, actor) {
+		const bot = getBots()[id];
+		if (bot == null) {
+			return [false, "empty"];
+		}
+		const memories = [];
+		let found = false;
+		for (const memory of bot.memories ?? []) {
+			if (memory.id === memoryId) {
+				found = true;
+				if (actor === "bot" && memory.origin === "manual") {
+					return [false, "protected"];
+				}
+				if (patch != null) {
+					const copy = { ...memory };
+					for (const [key, value] of Object.entries(patch)) {
+						copy[key] = value;
+					}
+					if (patch.essential != null && actor !== "bot") {
+						copy.pinned = patch.essential === true;
+					}
+					memories.push(copy);
+				}
+			} else {
+				memories.push(memory);
+			}
+		}
+		if (!found) {
+			return [false, null];
+		}
+		saveBot(id, { memories }, true);
+		return [true, null];
+	}
+
+	// A turn is the user talking only when they wrote it: messages another bot sends, replies between bots and routine
+	// runs are not the user and must never teach memories.
+	function isUserTurn(message) {
+		const text = Model.textOf(message);
+		return !text.startsWith("[Message from bot ") && !text.startsWith("[Reply from bot ") && !text.startsWith("[Routine");
+	}
+
+	// Learns the facts a bot writes at the end of a reply: the hidden <!-- remember topic: fact --> comment new replies
+	// use, or the old <remember topic="..."> tag. Only a reply to the user's own message teaches; a reply to another bot
+	// or to a routine does not. A session this window holds is read when its messages change; any other bot's session
+	// (one a teammate or a routine talks to) every 15 s. The cursor only passes completed messages, so a reply still
+	// streaming is read again once it is done.
+	const reviewed = {};
+	let reviewTick = 0;
+	async function reviewMemories() {
+		reviewTick += 1;
+		for (const bot of Object.values(getBots())) {
+			if (bot.sessionId != null) {
+				const session = sessions.Get(bot.sessionId);
+				let due = false;
+				if (session != null) {
+					due = !session.busy && reviewed[bot.id] !== session.messagesVersion;
+					if (due) {
+						reviewed[bot.id] = session.messagesVersion;
+					}
+				} else {
+					due = reviewTick % 5 === 0;
+				}
+				if (due) {
+					// 100, not 20: a long turn (many tool steps) can push the user message that started it out of a
+					// smaller window, and then its final reply would not teach.
+					const [messages] = await Chat.recent(deps, bot.sessionId, 100);
+					const cursor = bot.memoryCursor ?? "";
+					let newest = cursor;
+					let userTurn = false;
+					for (const message of messages) {
+						const messageId = typeof message === "object" && message !== null ? String(message.id ?? "") : "";
+						const role = Model.roleOf(message);
+						// Only an assistant reply still streaming stops the scan, so the cursor does not pass it.
+						const completed = typeof message.time === "object" && message.time !== null && message.time.completed != null;
+						if (role === "assistant" && !completed) {
+							break;
+						}
+						if (role === "user") {
+							userTurn = isUserTurn(message);
+						} else if (messageId > cursor && role === "assistant" && userTurn) {
+							for (const fact of Model.rememberTags(Model.textOf(message))) {
+								addMemory(bot.id, fact.text, "automatic", null, fact.topic);
+							}
+						}
+						if (messageId > newest) {
+							newest = messageId;
+						}
+					}
+					if (newest !== cursor) {
+						updateBot(bot.id, { memoryCursor: newest });
+					}
+				}
+			}
+		}
+	}
+
+	// The main bot (Rakazo's fleetManagement) may read and change the others; there is one at most. Both agent files
+	// change: the main bot's prompt tells it so.
+	function setMain(id) {
+		const before = getPrefs().mainBot;
+		setPref("mainBot", id);
+		for (const botId of [before, id]) {
+			const bot = typeof botId === "string" ? getBots()[botId] : null;
+			if (bot != null) {
+				task.spawn(async () => {
+					await writeBot(bot.id);
+					server.Invalidate("/api/agent");
+				});
+			}
+		}
+	}
+
+	// What a new session must be told so a fresh chat does not start blind: the open work and the facts learned lately.
+	// It lives in the record, not only in topics/handoff.md, so the agent file carries it; memory itself is only read.
+	// Returns false when there is nothing to hand off.
+	async function writeHandoff(bot) {
+		const work = bot.openWork ?? [];
+		const open = [];
+		for (const item of work) {
+			if (item.done !== true && Model.trim(item.text) !== "") {
+				open.push(item);
+			}
+		}
+		const memories = bot.memories ?? [];
+		const recent = [];
+		// The last ten memories (Luau: indices max(1, n - 9) .. n, here 0-based).
+		for (let index = Math.max(0, memories.length - 10); index < memories.length; index++) {
+			recent.push(memories[index]);
+		}
+		if (open.length === 0 && recent.length === 0) {
+			return false;
+		}
+		const lines = ["# Handoff", Model.day(Model.now()), ""];
+		if (open.length > 0) {
+			lines.push("## Open work");
+			for (const item of open) {
+				lines.push(Model.workLine(item));
+			}
+			lines.push("");
+		}
+		if (recent.length > 0) {
+			lines.push("## Recent facts");
+			for (const memory of recent) {
+				lines.push(Model.factLine(memory));
+			}
+			lines.push("");
+		}
+		if (open.length > 0) {
+			lines.push("## Next");
+			for (const item of open) {
+				lines.push("- " + Model.oneLine(item.text));
+			}
+		}
+		let text = lines.join("\n");
+		// Model.HANDOFF_LIMIT is a byte budget, the same the memory gets: a brief, not a document. A long one is trimmed
+		// at a line break so the markdown does not end mid-fact.
+		const cut = cutBytes(text, Model.HANDOFF_LIMIT);
+		if (cut !== text) {
+			const lineEnd = cut.lastIndexOf("\n");
+			text = lineEnd >= 0 ? cut.slice(0, lineEnd + 1) : cut;
+		}
+		updateBot(bot.id, { handoff: text, handoffAt: Model.now() });
+		// Written before the session exists: the agent file the new session loads already carries the brief.
+		await writeBot(bot.id);
+		return true;
+	}
+
+	async function newConversation(bot) {
+		const [directory, folderErr] = await prepareFolder(bot.agentId, bot.name, bot.directory);
+		if (folderErr != null || directory == null) {
+			fail(folderErr ?? t("workspace.notRegistered"));
+			return;
+		}
+		await writeHandoff(bot);
+		const [sessionId, err] = await Chat.createSession(deps, bot.agentId, directory);
+		if (err != null || sessionId == null) {
+			fail(err ?? t("toast.noSession"));
+			return;
+		}
+		await Chat.renameSession(deps, sessionId, bot.name);
+		updateBot(bot.id, { sessionId, directory });
+		const fresh = getBots()[bot.id];
+		if (fresh != null) {
+			openChat(fresh);
+		}
+	}
+
+	// Existing chats stay where they were until this runs. A bot that already has a folder keeps it.
+	async function moveChat(bot) {
+		if (bot.sessionId == null) {
+			await startChat(bot);
+			return;
+		}
+		const [directory, folderErr] = await prepareFolder(bot.agentId, bot.name, bot.directory);
+		if (folderErr != null || directory == null) {
+			fail(folderErr ?? t("workspace.notRegistered"));
+			return;
+		}
+		const err = await Chat.moveSession(deps, bot.sessionId, directory);
+		if (err != null) {
+			fail(err);
+			return;
+		}
+		await Chat.renameSession(deps, bot.sessionId, bot.name);
+		updateBot(bot.id, { directory });
+		toast.Show({ title: t("workspace.moved"), variant: "success" });
+	}
+
+	async function setBotsRoot(path) {
+		const root = Workspace.trim(path);
+		if (root === "") {
+			setPref("botsRoot", undefined);
+			toast.Show({ title: t("toast.saved"), variant: "success" });
+			return true;
+		}
+		if (!Workspace.isAbsolute(root)) {
+			fail(t("workspace.badRoot"));
+			return false;
+		}
+		const err = await Workspace.ensure(process, root);
+		if (err != null) {
+			fail(err);
+			return false;
+		}
+		setPref("botsRoot", root);
+		toast.Show({ title: t("toast.saved"), variant: "success" });
+		return true;
+	}
+
+	// Async: the host's folder picker is a Promise. Resolves to the picked path, or null.
+	async function pickDirectory() {
+		let workspace;
+		try {
+			workspace = ctx.GetService("Workspace");
+		} catch (e) {
+			fail(t("workspace.noPicker"));
+			return null;
+		}
+		if (workspace == null) {
+			fail(t("workspace.noPicker"));
+			return null;
+		}
+		if (typeof workspace.PickDirectoryAsync !== "function") {
+			fail(t("workspace.noPicker"));
+			return null;
+		}
+		let path = null;
+		let pickedOk = true;
+		try {
+			path = await workspace.PickDirectoryAsync({ title: t("workspace.pick") });
+		} catch (e) {
+			pickedOk = false;
+		}
+		if (pickedOk && typeof path === "string" && Workspace.trim(path) !== "") {
+			return Workspace.trim(path);
+		}
+		return null;
+	}
+
+	async function runRoutine(bot, name, prompt) {
+		if (bot.sessionId == null) {
+			return;
+		}
+		// A routine run is not the user talking: the prefix keeps that turn from teaching memories.
+		const body = prompt.startsWith("[Routine") ? prompt : "[Routine: " + name + "] " + prompt;
+		const err = await Chat.send(deps, bot.sessionId, body);
+		if (err != null) {
+			fail(err);
+		} else {
+			toast.Show({ title: t("routines.ran", { name }), variant: "success" });
+		}
+	}
+
+	function applyBehavior(bot) {
+		saveBot(bot.id, {});
+	}
+
+	// Async: waits for the automation list to load before it deletes the bot's routines.
+	async function removeBot(bot) {
+		// Routines outlive the record: delete the bot's automations first so they stop firing. Errors are shown but do
+		// not keep the bot from being removed.
+		let directory = bot.directory;
+		const sessionId = bot.sessionId;
+		if ((typeof directory !== "string" || directory === "") && sessionId != null) {
+			const session = sessions.Get(sessionId);
+			directory = session != null && typeof session.directory === "string" ? session.directory : null;
+		}
+		const cleanupAutomations = async () => {
+			// Resource answers from its cache and fetches in the background: in a handler, wait for the read to land so
+			// an empty "loading" is not mistaken for "no routines".
+			const version = changed.Version();
+			let path = "/api/experimental/automation";
+			if (typeof directory === "string" && directory !== "") {
+				path = path + "?directory=" + server.EncodeUri(directory);
+			}
+			server.Invalidate("/api/experimental/automation");
+			for (let attempt = 0; attempt < 30; attempt++) {
+				if (server.Resource(path, version).status !== "loading") {
+					break;
+				}
+				await task.wait(0.1);
+			}
+			const [automations, listErr] = Chat.automations(deps, directory, version);
+			if (listErr != null) {
+				// Automations off (403/404) means there is nothing to clean up; anything else is worth showing.
+				const lower = listErr.toLowerCase();
+				if (!(lower.includes("disabled") || lower.includes("403") || lower.includes("404"))) {
+					fail(listErr);
+				}
+				return;
+			}
+			const meta = bot.routineMeta ?? {};
+			for (const automation of automations) {
+				if (typeof automation === "object" && automation !== null) {
+					let owned = bot.sessionId != null && automation.sessionID === bot.sessionId;
+					if (!owned && typeof automation.id === "string") {
+						owned = meta[automation.id] != null;
+					}
+					if (owned && typeof automation.id === "string") {
+						let deleted = true;
+						let deleteErr = null;
+						try {
+							deleteErr = await Chat.deleteAutomation(deps, automation.id);
+						} catch (e) {
+							deleted = false;
+							deleteErr = e;
+						}
+						if (!deleted) {
+							fail(errorText(deleteErr));
+						} else if (deleteErr != null) {
+							fail(deleteErr);
+						}
+					}
+				}
+			}
+		};
+		try {
+			await cleanupAutomations();
+		} catch (e) {
+			fail(errorText(e));
+		}
+		if (bot.owned === true) {
+			const err = await AgentFile.remove(process, bot.agentId);
+			if (err != null) {
+				fail(err);
+			}
+		}
+		const nextBots = { ...getBots() };
+		delete nextBots[bot.id];
+		delete live[bot.id];
+		setBots(nextBots);
+		setPref("selected", undefined);
+		if (getPrefs().mainBot === bot.id) {
+			setPref("mainBot", undefined);
+		}
+		server.Invalidate("/api/agent");
+		refreshAgents();
+	}
+
+	// The message of a thrown error, or the value itself when it is not an Error.
+	function errorText(e) {
+		return e instanceof Error ? e.message : String(e);
+	}
+
+	// The BotRecord is the source of truth: rewrite every bot's files once on load, so a deleted or stale agent file
+	// or MEMORY.md comes back.
+	task.spawn(async () => {
+		await AgentFile.home(process);
+		for (const id of Object.keys(getBots())) {
+			await writeBot(id);
+		}
+		server.Invalidate("/api/agent");
+		refreshAgents();
+	});
+
+	task.spawn(async () => {
+		while (!disposed) {
+			await task.wait(3);
+			try {
+				await reviewMemories();
+			} catch (e) {
+				// Pcall-style: one bad session must not stop the review loop.
+			}
+		}
+	});
+
+	// Proactive compaction: at 65 % of the window the next turn spends its room on the old history, so the bot folds
+	// it into a summary before the user has to think about it. Never in render, never while a turn runs, and at most
+	// once every 10 minutes per session; 1.13 may not serve /compact (404) and the try swallows that quietly.
+	const lastCompact = {};
+	task.spawn(async () => {
+		while (!disposed) {
+			await task.wait(30);
+			for (const bot of Object.values(getBots())) {
+				const id = bot.sessionId;
+				const session = id != null ? sessions.Get(id) : null;
+				if (id != null && session != null && session.busy !== true) {
+					const [used, limit] = Chat.contextOf(deps, session);
+					// Wall-clock seconds: the CPU clock barely moves while the app waits between turns.
+					const now = Math.floor(Date.now() / 1000);
+					const last = lastCompact[id];
+					if (limit > 0 && used / limit >= 0.65 && (last == null || now - last > 600)) {
+						lastCompact[id] = now;
+						try {
+							await Chat.compact(deps, id);
+						} catch (e) {
+							// 404 on 1.13 is expected; ignore.
+						}
+					}
+				}
+			}
+		}
+	});
+
+	// The 12 Hz animation clock only runs while the window has focus. The host reports focus changes; probe the signal
+	// so the plugin also loads on a host without it.
+	let focused = true;
+	const focusSignal = ctx.FocusChanged;
+	if (focusSignal != null && typeof focusSignal.Connect === "function") {
+		try {
+			focusSignal.Connect((hasFocus) => {
+				focused = hasFocus;
+				if (hasFocus) {
+					tickLive();
+					anim.Fire();
+				}
+			});
+		} catch (e) {
+			// A host without focus reports: the clock simply keeps running.
+		}
+	}
+
+	task.spawn(async () => {
+		while (!disposed) {
+			await task.wait(1 / 12);
+			if (focused) {
+				const any = Object.keys(getBots()).length > 0;
+				if (any) {
+					tickLive();
+					anim.Fire();
+				}
+			}
+		}
+	});
+
+	const view = View.new({
+		ctx,
+		server,
+		toast,
+		sessions,
+		panelId: PANEL,
+		t,
+		changed,
+		getBots,
+		getPrefs,
+		setPref,
+		selectedBot,
+		refreshAgents,
+		agentsVersion: () => agentsVersion,
+		startChat,
+		statusOf,
+		animVersion: () => anim.Version(),
+		openChat,
+		updateBot,
+		models,
+		animation,
+		bumpBot,
+		setHover,
+		setBand,
+		clearHover,
+		hovered: () => hovered,
+		createBot,
+		applyBehavior,
+		// Writes a bot's files now, without the debounced save's wait: the routine editor needs the agent file on
+		// disk before it asks the host for a subagent automation.
+		writeAgent: writeFiles,
+		removeBot,
+		gazeFor,
+		saveBot,
+		makeEditable,
+		addMemory,
+		editMemory,
+		newConversation,
+		moveChat,
+		setBotsRoot,
+		pickDirectory,
+		system,
+		runRoutine,
+		i18n,
+		process,
+		memoryPath: (bot) => AgentFile.memoryDir(process, bot.agentId) + "\\MEMORY.md",
+		setMain,
+		isMain: Team.isMain,
+		activity: Team.activity,
+	});
+
+	Team.init({
+		chat: deps,
+		getBots,
+		getPrefs,
+		saveBot,
+		addMemory,
+		editMemory,
+		createBot,
+		changed,
+		models,
+		colorFor: Avatar.defaultColor,
+		notify: (title, description) => {
+			toast.Show({ title, description, variant: "default" });
+		},
+	});
+
+	// The bots' tools on the app's client MCP server. Every call checks who is calling (the bot whose session it is), so
+	// a tool another agent sees cannot reach further than the rules below allow.
+	function addTool(spec) {
+		if (typeof ctx.AddMcpTool === "function") {
+			ctx.AddMcpTool(spec);
+		}
+	}
+	// Team functions return [text, err]; a non-null err is thrown so the MCP call fails with it.
+	function result(text, err) {
+		if (err != null) {
+			throw new Error(err);
+		}
+		return text;
+	}
+	addTool({
+		name: "bots_list",
+		description:
+			"List the user's bots (persistent agents with their own chat): id, name, what each does, whether it is busy, which one is the main bot, and which one you are.",
+		inputSchema: { type: "object", properties: {}, additionalProperties: false },
+		call: (_args, context) => {
+			return Team.list(context.sessionId, statusOf);
+		},
+	});
+	addTool({
+		name: "bots_ask",
+		description:
+			"Send a message to another bot and get its reply. The bot answers in its own chat with its own memory and skills. Give it the context it needs. If it takes long, its reply is delivered to your chat later.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				bot: { type: "string", description: "The bot's id or name, from bots_list." },
+				message: { type: "string", description: "What you need from it, with enough context to act alone." },
+				wait: {
+					type: "boolean",
+					description:
+						"Wait up to 24 s for the reply (default true). False only sends it; the reply comes to your chat later.",
+				},
+			},
+			required: ["bot", "message"],
+			additionalProperties: false,
+		},
+		call: async (args, context) => {
+			return result(...(await Team.ask(context.sessionId, args.bot, args.message, args.wait !== false)));
+		},
+	});
+	addTool({
+		name: "bots_get",
+		description:
+			"Read a bot's settings: description, instructions, model, permission, skills and memories. The main bot may read any bot; others only themselves.",
+		inputSchema: {
+			type: "object",
+			properties: { bot: { type: "string", description: "The bot's id or name." } },
+			required: ["bot"],
+			additionalProperties: false,
+		},
+		call: (args, context) => {
+			const [value, err] = Team.get(context.sessionId, args.bot);
+			if (err != null) {
+				throw new Error(err);
+			}
+			return value;
+		},
+	});
+	addTool({
+		name: "bots_update",
+		description:
+			"Main bot only: change another bot. Pass only the fields to change. permission may be 'ask' or 'readonly' (full access is the user's decision). skills is a list of skill ids, or \"all\".",
+		inputSchema: {
+			type: "object",
+			properties: {
+				bot: { type: "string", description: "The bot's id or name." },
+				name: { type: "string" },
+				description: { type: "string" },
+				instructions: { type: "string", description: "Its whole new system prompt." },
+				model: { type: "string", description: "provider/model, or empty for the agent's default." },
+				permission: { type: "string", enum: ["ask", "readonly"] },
+				skills: { description: 'Skill ids it may use, or "all".' },
+				addMemory: {
+					type: "string",
+					description:
+						"A fact to add. Start with a topic key (editor: ...) to replace the previous fact with that key. A memory the user wrote is kept.",
+				},
+				removeMemory: {
+					type: "string",
+					description: "The id of a memory to remove, from bots_get. A memory the user wrote is kept.",
+				},
+			},
+			required: ["bot"],
+			additionalProperties: false,
+		},
+		call: (args, context) => {
+			return result(...Team.update(context.sessionId, args));
+		},
+	});
+	addTool({
+		name: "bots_create",
+		description:
+			"Main bot only: create a new bot with its own chat. It inherits Build or Plan and starts with permission 'ask' (readonly for Plan).",
+		inputSchema: {
+			type: "object",
+			properties: {
+				name: { type: "string" },
+				description: { type: "string", description: "What it does, one line." },
+				instructions: { type: "string", description: "Its system prompt." },
+				base: {
+					type: "string",
+					enum: ["build", "plan"],
+					description: "Base prompt it inherits: Build or Plan (default build).",
+				},
+				avatar: { type: "string", description: "Optional Open Bot Avatar id, such as cat, ghost, rocket." },
+			},
+			required: ["name"],
+			additionalProperties: false,
+		},
+		call: async (args, context) => {
+			return result(...(await Team.create(context.sessionId, args)));
+		},
+	});
+
+	const contractMatch = /^(\d+)\.(\d+)/.exec(ctx.contract);
+	const has114 = contractMatch != null && Number(contractMatch[1]) === 1 && Number(contractMatch[2]) >= 14;
+
+	if (has114) {
+		ctx.AddSlot({ id: "bots", at: "sidebar.section", order: 10, render: view.sidebar });
+	} else {
+		ctx.AddSlot({ id: "bots", at: "window.bottom", render: view.sidebar });
+	}
+
+	ctx.AddPanel({
+		id: PANEL,
+		title: t("panel.title"),
+		description: t("panel.description"),
+		// Not "speech-bubble": that is the chat/session icon, and this tab is a roster of bots.
+		icon: "brain",
+		// The New tab card is the menu item below: the title alone, as Terminal and Open file.
+		launcher: false,
+		order: 20,
+		width: 440,
+		mobile: { title: t("panel.title"), order: 20, kind: "tab" },
+		render: view.panel,
+	});
+
+	ctx.AddDialog({
+		id: "new",
+		title: t("new.title"),
+		size: "medium",
+		render: view.newDialog,
+	});
+
+	ctx.AddSettingsPage({
+		id: "bots",
+		title: t("settings.title"),
+		description: t("settings.description"),
+		icon: "brain",
+		entries: [
+			{ id: "bots", title: t("settings.bots") },
+			{ id: "gallery", title: t("settings.avatars") },
+		],
+		render: view.settings,
+	});
+
+	ctx.AddCommand({
+		id: "new",
+		title: t("command.new"),
+		description: t("new.description"),
+		keywords: "bots new create agent",
+		run: () => {
+			ctx.GetService("Dialog").Open("new");
+		},
+	});
+
+	ctx.AddCommand({
+		id: "open",
+		title: t("command.open"),
+		description: t("command.open.description"),
+		keywords: "bots agents adopt",
+		bind: "mod+alt+b",
+		requiresSession: true,
+		run: () => {
+			layout.OpenPanel(PANEL);
+		},
+	});
+
+	ctx.AddMenuItem({
+		menu: "session.panel",
+		id: "open",
+		order: 20,
+		title: t("panel.title"),
+		icon: "brain",
+		keybind: `${ctx.id}.open`,
+		opened: (sessionId) => {
+			return layout.PanelState(PANEL, sessionId) !== "closed";
+		},
+		run: () => {
+			layout.OpenPanel(PANEL);
+		},
+	});
+});

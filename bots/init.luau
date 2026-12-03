@@ -160,20 +160,36 @@ return plugin.defineWindow(function(ctx)
 		return opened and tabId ~= nil
 	end
 
+	-- A press on a bot that has no chat yet is "talk to it", not "open its settings": the chat is made first and
+	-- opened, exactly as the panel's Start chat button does. A second press while the first is still creating joins
+	-- the one in flight instead of making a second chat.
+	local startChat: (bot: Model.Bot) -> ()
+	local starting: { [string]: boolean } = {}
+
 	local function openChat(bot: Model.Bot)
 		setPref("selected", bot.id)
-		if bot.sessionId ~= nil and openTab(bot.sessionId) then
+		local sessionId = bot.sessionId
+		if sessionId == nil then
+			if starting[bot.id] then
+				return
+			end
+			starting[bot.id] = true
+			startChat(bot)
+			starting[bot.id] = nil
+			return
+		end
+		if openTab(sessionId) then
 			-- The bot's settings tab is listed beside its chat without taking the view (Rakazo's right-hand panel).
 			pcall(function()
-				layout:OpenPanel(PANEL, { sessionId = bot.sessionId, background = true })
+				layout:OpenPanel(PANEL, { sessionId = sessionId, background = true })
 			end)
-		elseif bot.sessionId ~= nil and openSession(bot.sessionId) then
+		elseif openSession(sessionId) then
 			pcall(function()
-				layout:OpenPanel(PANEL, { sessionId = bot.sessionId, background = true })
+				layout:OpenPanel(PANEL, { sessionId = sessionId, background = true })
 			end)
 		else
-			local openedPanel = bot.sessionId ~= nil and pcall(function()
-				layout:OpenPanel(PANEL, { sessionId = bot.sessionId })
+			local openedPanel = pcall(function()
+				layout:OpenPanel(PANEL, { sessionId = sessionId })
 			end)
 			if not openedPanel then
 				layout:OpenPanel(PANEL)
@@ -288,7 +304,7 @@ return plugin.defineWindow(function(ctx)
 		return directory, nil
 	end
 
-	local function startChat(bot: Model.Bot)
+	function startChat(bot: Model.Bot)
 		local directory, folderErr = prepareFolder(bot.agentId, bot.name, bot.directory)
 		if folderErr ~= nil or directory == nil then
 			toast:Show({ title = t("toast.error"), description = folderErr or t("workspace.notRegistered"), variant = "error" })

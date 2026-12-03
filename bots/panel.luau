@@ -245,12 +245,9 @@ local function chatButton(view: any, bot: Model.Bot): UiNode
 	return ui.button({
 		text = deps.t(if bot.sessionId then "config.openChat" else "chat.start"),
 		variant = "primary",
+		-- openChat makes the chat when the bot has none: the same press both starts and opens it.
 		onPress = view:Handler(function()
-			if bot.sessionId then
-				deps.openChat(bot)
-			else
-				deps.startChat(bot)
-			end
+			deps.openChat(bot)
 		end),
 	})
 end

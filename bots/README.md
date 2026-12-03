@@ -129,7 +129,7 @@ Source: https://github.com/anak1n-twelf/rune-bots (latest release)
 Target: %APPDATA%\rune-opencode\plugins\bots
 
 1. Read the latest release with the GitHub API. Pick the asset named bots-*.zip and download it to a temp folder.
-2. Check that the zip contains bots/plugin.toml and bots/init.luau, and read the version from plugin.toml.
+2. Check that the zip contains bots/plugin.toml, bots/init.js and bots/init.luau, and read the version from plugin.toml.
 3. If the target exists and is a junction or reparse point, stop and tell me: that is a development checkout and I
    should update it with git pull instead. Do not replace it.
 4. If the target exists as a normal folder, copy it to %APPDATA%\rune-opencode\plugin-backups\bots-<timestamp> first.
@@ -207,7 +207,15 @@ with the latest release.
 
 ## Compatibility
 
-- **OpenCode Rune 1.13+**, contract `1.13`. Newer host APIs are used behind `ctx.contract` with a 1.13 fallback.
+- **Both Rune runtimes from one folder.** Rune replaced its Luau plugin runtime with JavaScript (Psychoscript,
+  CommonJS) in opencode-rune #1913. The folder ships both trees: `init.luau` and its `.luau` modules for Luau builds,
+  `init.js` and its `.js` modules for JavaScript builds. Each build picks its own entry and ignores the other
+  language's files, so nothing has to detect the version. `plugin.toml` has no `entry` key on purpose: adding one
+  would pin a single runtime.
+- Contract `1.15`. A Luau build at 1.13 or 1.14 still loads it, with one "newer minor" warning in its log. Newer host
+  APIs are used behind `ctx.contract` with a 1.13 fallback.
+- **The JavaScript tree is the one that moves forward.** The Luau tree is kept for people who have not updated Rune
+  and gets fixes only. Locales, icons and stores are shared, so a bot made in one build shows up in the other.
 - **Windows only.** Agent and memory files are written through PowerShell as the user who launched Rune. See
   [SECURITY.md](https://github.com/anak1n-twelf/rune-bots/blob/main/SECURITY.md). `plugin.toml` declares the platform.
 - On hosts without the newer APIs, clicking a bot may open its settings instead of its chat, and the bot-to-bot tools
@@ -224,19 +232,21 @@ send that prompt on a schedule. The secret-line check is a best-effort pattern. 
 
 | Path | What it is |
 | --- | --- |
-| `plugin.toml` | Manifest: id `bots`, contract `1.13`, Windows, stores `bots` and `prefs` |
-| `init.luau` | Window half: store, adoption, chat, routines, memory review, `bots_*` tools |
-| `model.luau` | Pure model: bot record, prompts, memory files, open work, handoff, secrets, avatars |
-| `agentfile.luau` | PowerShell writer for the agent file and the memory folder |
-| `panel.luau` | Settings panel: behavior, memory, team, routines, open work |
-| `view.luau` | Sidebar section and the Settings › Bots page |
-| `team.luau` | Bot-to-bot tools and the activity log |
-| `chat.luau` | Thin wrappers over the OpenCode HTTP API |
-| `routines.luau` | Schedule kinds, labels and where a routine runs |
+| `plugin.toml` | Manifest: id `bots`, contract `1.15`, Windows, stores `bots` and `prefs`; no `entry` key |
+| `init.js` / `init.luau` | Window half: store, adoption, chat, routines, memory review, `bots_*` tools |
+| `model.js` / `model.luau` | Pure model: bot record, prompts, memory files, open work, handoff, secrets, avatars |
+| `agentfile.js` / `agentfile.luau` | PowerShell writer for the agent file and the memory folder |
+| `panel.js` / `panel.luau` | Settings panel: behavior, memory, team, routines, open work |
+| `view.js` / `view.luau` | Sidebar section and the Settings › Bots page |
+| `team.js` / `team.luau` | Bot-to-bot tools and the activity log |
+| `chat.js` / `chat.luau` | Thin wrappers over the OpenCode HTTP API |
+| `routines.js` / `routines.luau` | Schedule kinds, labels and where a routine runs |
+| `utf8.js` | JavaScript only: byte lengths, UTF-8 cuts and base64 (Psychoscript has no `Buffer`) |
 | `locales/` | English and Spanish strings; add every new key to both files |
 | `docs/images/` | The illustrations in this README |
 
-The plugin has no build step. Edit the Luau, restart Rune (or reload the plugin in **Settings › Extensions › Plugins**)
+The plugin has no build step. Edit the JavaScript (and the matching Luau module when the fix also applies to old
+builds), restart Rune (or reload the plugin in **Settings › Extensions › Plugins**)
 and try it. For a change that touches loading, run the isolated checker from the repository root:
 
 ```powershell

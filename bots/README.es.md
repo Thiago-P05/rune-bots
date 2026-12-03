@@ -121,7 +121,15 @@ ventana pierde el foco.
 
 ## Compatibilidad
 
-- **OpenCode Rune 1.13+**, contrato `1.13`; las APIs nuevas se usan tras `ctx.contract` con fallback.
+- **Las dos versiones de Rune con la misma carpeta.** Rune cambió su runtime de plugins de Luau a JavaScript
+  (Psychoscript, CommonJS) en opencode-rune #1913. La carpeta trae los dos árboles: `init.luau` y sus módulos `.luau`
+  para las builds Luau, e `init.js` y sus módulos `.js` para las builds JavaScript. Cada build elige su propia entrada
+  e ignora los archivos del otro lenguaje, así que no hace falta detectar la versión. `plugin.toml` no lleva clave
+  `entry` a propósito: con una, solo funcionaría un runtime.
+- Contrato `1.15`. Una build Luau 1.13 o 1.14 lo carga igual, con un aviso de "newer minor" en el log. Las APIs nuevas
+  se usan tras `ctx.contract` con fallback a 1.13.
+- **El árbol JavaScript es el que avanza.** El árbol Luau se mantiene para quien no haya actualizado Rune y solo recibe
+  correcciones. Locales, iconos y stores son comunes: un bot creado en una build aparece en la otra.
 - **Solo Windows.** El agente y la memoria se escriben con PowerShell como el usuario que lanzó Rune. Ver
   [SECURITY.md](https://github.com/anak1n-twelf/rune-bots/blob/main/SECURITY.md). El manifiesto declara la plataforma.
 - Las rutinas dependen de la API experimental de Automations.

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### JavaScript runtime, Luau kept
+
+- **Runs on the new Rune.** Rune replaced its Luau plugin runtime with JavaScript (Psychoscript, CommonJS) in opencode-rune #1913, which stopped the plugin from loading. Every module is now also a `.js` CommonJS module with the same names; the 23 avatar rigs were converted from their Luau tables.
+- **Old Rune still works.** The `.luau` tree stays next to the `.js` one and `plugin.toml` names no entry, so each build loads its own language. Contract `1.15`; a 1.13 Luau build loads it with one warning.
+- Host calls that yielded in Luau are awaited in JavaScript (creating bots, chats, routines, memory review, the `bots_*` tools). `utf8.js` stands in for `Buffer` and `performance`, which Psychoscript lacks.
+
 ### Context, open work and handoff
 
 - **Context, not guesswork.** The bot settings show how full the chat is as used / limit tokens and a percentage, read from the session's own usage. Without a report the panel says the size is unknown rather than inventing a number.
