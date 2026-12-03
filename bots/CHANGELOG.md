@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 - 2026-12-03
+
+### Memory writes
+
+- **Memory, agent files and the handoff write again.** Rune hands each bot record back as a data object, and its lists (memories, archive, open work, skills, history) are index-keyed rather than arrays. The JavaScript build iterated them with `for...of` and threw `for...of requires an iterable value, received a data object` at every write, so `MEMORY.md`, the archive and the agent file were never updated. The store records are now read as arrays; a reload in the Plugin Inspector shows no errors.
+
 ## 0.2.0 - 2026-12-03
 
 ### JavaScript runtime, Luau kept
