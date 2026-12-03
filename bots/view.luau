@@ -480,6 +480,11 @@ local function packBody(view: any, list: { Model.Bot }, size: number, gap: numbe
 	end
 	local strip: { UiNode } = leadTiles
 	if #leads > 1 then
+		-- Everyone pinned is the one case with no rest: the chevron into All bots closes this same row, so it must
+		-- be added before the row is placed. A node can only be placed once, so the row is built here.
+		if #rest == 0 then
+			table.insert(leadTiles, allChip())
+		end
 		table.insert(rows, ui.row({ key = "leads", w = "full", gap = gap, px = 6, pt = 2, wrap = true, align = "center" }, leadTiles))
 		strip = {}
 	end
@@ -510,11 +515,7 @@ local function packBody(view: any, list: { Model.Bot }, size: number, gap: numbe
 			table.insert(strip, ui.spacer())
 			table.insert(strip, allChip())
 		end
-	elseif #leads > 1 then
-		-- Everyone is a lead (all pinned): the chevron closes the leads row.
-		table.insert(leadTiles, allChip())
-		rows[1] = ui.row({ key = "leads", w = "full", gap = gap, px = 6, pt = 2, wrap = true, align = "center" }, leadTiles)
-	else
+	elseif #leads == 1 then
 		table.insert(strip, ui.spacer())
 		table.insert(strip, allChip())
 	end

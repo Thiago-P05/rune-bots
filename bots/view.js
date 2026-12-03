@@ -581,6 +581,11 @@ function packBody(view, list, size, gap, order, isMaster, isPinned, allChip) {
   const leadTiles = leads.map((bot) => botTile(view, bot, size, order, isMaster(bot)));
   let strip = leadTiles;
   if (leads.length > 1) {
+    // Everyone pinned is the one case with no rest: the chevron into All bots closes this same row, so it must be
+    // added before the row is placed. A node can only be placed once, so the row is built here and never rebuilt.
+    if (rest.length === 0) {
+      leadTiles.push(allChip());
+    }
     rows.push(ui.row({ key: "leads", w: "full", gap, px: 6, pt: 2, wrap: true, align: "center" }, leadTiles));
     strip = [];
   }
@@ -608,10 +613,7 @@ function packBody(view, list, size, gap, order, isMaster, isPinned, allChip) {
       strip.push(ui.spacer());
       strip.push(allChip());
     }
-  } else if (leads.length > 1) {
-    // Everyone is a lead (all pinned): the chevron closes the leads row.
-    rows[0] = ui.row({ key: "leads", w: "full", gap, px: 6, pt: 2, wrap: true, align: "center" }, [...leadTiles, allChip()]);
-  } else {
+  } else if (leads.length === 1) {
     strip.push(ui.spacer());
     strip.push(allChip());
   }

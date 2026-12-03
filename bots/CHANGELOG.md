@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.1 - 2026-12-03
+
+### Sidebar crash with every bot pinned
+
+- **Fixed:** in the Pack layout, when every bot was pinned, the sidebar section raised `a node can only be placed once`
+  and disappeared. The all-pinned row reused the tiles already placed in the leads row; the row is now built once,
+  with the All-bots chevron added before placement.
+- Both trees carry the change.
+
 ## 0.6.0 - 2026-12-03
 
 ### Linux support
