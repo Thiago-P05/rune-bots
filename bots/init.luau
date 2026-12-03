@@ -1220,6 +1220,8 @@ return plugin.defineWindow(function(ctx)
 		description = t("panel.description"),
 		-- Not "speech-bubble": that is the chat/session icon, and this tab is a roster of bots.
 		icon = "brain",
+		-- The New tab card is the menu item below: the title alone, as Terminal and Open file.
+		launcher = false,
 		order = 20,
 		width = 440,
 		mobile = { title = t("panel.title"), order = 20, kind = "tab" },
@@ -1260,6 +1262,23 @@ return plugin.defineWindow(function(ctx)
 		title = t("command.open"),
 		description = t("command.open.description"),
 		keywords = "bots agents adopt",
+		bind = "mod+alt+b",
+		requiresSession = true,
+		run = function()
+			layout:OpenPanel(PANEL)
+		end,
+	})
+
+	ctx:AddMenuItem({
+		menu = "session.panel",
+		id = "open",
+		order = 20,
+		title = t("panel.title"),
+		icon = "brain",
+		keybind = `{ctx.id}.open`,
+		opened = function(sessionId: string)
+			return layout:PanelState(PANEL, sessionId) ~= "closed"
+		end,
 		run = function()
 			layout:OpenPanel(PANEL)
 		end,
