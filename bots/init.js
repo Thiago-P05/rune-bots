@@ -234,7 +234,11 @@ module.exports = plugin.defineWindow((ctx) => {
 				openedPanel = false;
 			}
 			if (!openedPanel) {
-				layout.OpenPanel(PANEL);
+				try {
+					layout.OpenPanel(PANEL);
+				} catch (e) {
+					// The chat itself is what matters; without a panel the bot still opens from its tab.
+				}
 			}
 		}
 	}
