@@ -265,12 +265,9 @@ function chatButton(view, bot) {
   return ui.button({
     text: deps.t(bot.sessionId != null ? "config.openChat" : "chat.start"),
     variant: "primary",
+    // openChat makes the chat when the bot has none: the same press both starts and opens it.
     onPress: async () => {
-      if (bot.sessionId != null) {
-        deps.openChat(bot);
-      } else {
-        await deps.startChat(bot);
-      }
+      await deps.openChat(bot);
     },
   });
 }

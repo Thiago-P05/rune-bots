@@ -191,16 +191,35 @@ module.exports = plugin.defineWindow((ctx) => {
 		return opened && tabId != null;
 	}
 
-	function openChat(bot) {
+	// A press on a bot that has no chat yet is "talk to it", not "open its settings": the chat is made first and
+	// opened, exactly as the panel's Start chat button does. A second press while the first is still creating (the
+	// host has to register the folder and the session) joins the one in flight instead of making a second chat.
+	const starting = {};
+
+	async function openChat(bot) {
 		setPref("selected", bot.id);
-		if (bot.sessionId != null && openTab(bot.sessionId)) {
+		if (bot.sessionId == null) {
+			if (starting[bot.id] === true) {
+				return;
+			}
+			starting[bot.id] = true;
+			try {
+				await startChat(bot);
+			} catch (e) {
+				fail(errorText(e));
+			} finally {
+				delete starting[bot.id];
+			}
+			return;
+		}
+		if (openTab(bot.sessionId)) {
 			// The bot's settings tab is listed beside its chat without taking the view (Rakazo's right-hand panel).
 			try {
 				layout.OpenPanel(PANEL, { sessionId: bot.sessionId, background: true });
 			} catch (e) {
 				// Panel listing is cosmetic; the chat is already open.
 			}
-		} else if (bot.sessionId != null && openSession(bot.sessionId)) {
+		} else if (openSession(bot.sessionId)) {
 			try {
 				layout.OpenPanel(PANEL, { sessionId: bot.sessionId, background: true });
 			} catch (e) {
@@ -208,13 +227,11 @@ module.exports = plugin.defineWindow((ctx) => {
 			}
 		} else {
 			let openedPanel = false;
-			if (bot.sessionId != null) {
-				try {
-					layout.OpenPanel(PANEL, { sessionId: bot.sessionId });
-					openedPanel = true;
-				} catch (e) {
-					openedPanel = false;
-				}
+			try {
+				layout.OpenPanel(PANEL, { sessionId: bot.sessionId });
+				openedPanel = true;
+			} catch (e) {
+				openedPanel = false;
 			}
 			if (!openedPanel) {
 				layout.OpenPanel(PANEL);
