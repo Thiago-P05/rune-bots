@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 
 const AGENTFILE = path.resolve(__dirname, "..", "bots", "agentfile.js");
+const AGENTFILE_LUAU = path.resolve(__dirname, "..", "bots", "agentfile.luau");
 const Model = require("../bots/model");
 
 // The backend caches the detected platform, the home folder and the config folder. A fresh module per test keeps
@@ -286,6 +287,61 @@ test("removes only the bot's files", async () => {
     assert.equal(fs.existsSync(agentB), true);
     assert.equal(fs.existsSync(memoryB), true);
   });
+});
+
+
+// Pull a script constant back out of a source file by concatenating its quoted continuation lines. JS uses `+` and
+// Luau uses `..`, but both use the same double-quoted literal syntax, so the assembled text can be compared exactly.
+function scriptLiteral(code, name) {
+  const lines = code.split("\n");
+  const declaration = new RegExp("(?:const|local)\\s+" + name + "\\s*=\\s*(.*)");
+  const start = lines.findIndex((line) => declaration.test(line));
+  assert.ok(start >= 0, name + " must be declared");
+  let text = lines[start].match(declaration)[1].trim().replace(/;$/, "");
+  for (let i = start + 1; i < lines.length; i += 1) {
+    const match = lines[i].trim().match(/^(?:\+|\.\.)\s+("(?:[^"\\]|\\.)*")\s*;?$/);
+    if (match === null) {
+      break;
+    }
+    text += match[1];
+  }
+  return text;
+}
+
+test("both backends expose the same platform API and POSIX scripts", () => {
+  for (const file of [AGENTFILE, AGENTFILE_LUAU]) {
+    const code = fs.readFileSync(file, "utf8");
+    for (const token of [
+      "setPlatform", "configDir", "POSIX_GUARD", "POSIX_WRITE", "POSIX_WRITE_AGENT", "POSIX_REMOVE",
+      "POSIX_HOME", "POSIX_CONFIG", "XDG_CONFIG_HOME", "[ -L ", "base64 -d",
+    ]) {
+      assert.ok(code.includes(token), file + " must contain " + token);
+    }
+    assert.ok(/function\s+F\.setPlatform|F\.setPlatform\s*=/.test(code), file + " must export F.setPlatform");
+    assert.ok(/function\s+F\.configDir|F\.configDir\s*=/.test(code), file + " must export F.configDir");
+    assert.ok(/program\s*[:=]\s*["']sh["']/.test(code), file + " must dispatch to sh on POSIX");
+  }
+});
+
+test("PowerShell script calls live inside a windows branch in both backends", () => {
+  for (const file of [AGENTFILE, AGENTFILE_LUAU]) {
+    const lines = fs.readFileSync(file, "utf8").split("\n");
+    lines.forEach((line, index) => {
+      if (!/program\s*[:=]\s*["']powershell["']/.test(line)) {
+        return;
+      }
+      const around = lines.slice(Math.max(0, index - 8), index + 2).join("\n");
+      assert.ok(/windows/i.test(around), file + ": PowerShell call on line " + (index + 1) + " is outside a windows branch");
+    });
+  }
+});
+
+test("POSIX scripts are identical in the JavaScript and Luau backends", () => {
+  const js = fs.readFileSync(AGENTFILE, "utf8");
+  const luau = fs.readFileSync(AGENTFILE_LUAU, "utf8");
+  for (const name of ["POSIX_HOME", "POSIX_CONFIG", "POSIX_GUARD", "POSIX_WRITE", "POSIX_WRITE_AGENT", "POSIX_REMOVE"]) {
+    assert.equal(scriptLiteral(luau, name), scriptLiteral(js, name), name + " must match the JavaScript script");
+  }
 });
 
 async function main() {
