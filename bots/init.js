@@ -49,6 +49,19 @@ module.exports = plugin.defineWindow((ctx) => {
 	const process = ctx.GetService("Process");
 	const models = ctx.GetService("Models");
 	const system = ctx.GetService("System");
+
+	// Pin the file and path backends from the host's OS before any bot write. "App" is absent on older hosts, so guard
+	// the read: each backend then keeps its own PowerShell-first probe as the fallback. setPlatform ignores values it
+	// does not know ("macos", "web"), so those also fall back to the probe.
+	try {
+		const app = ctx.GetService("App");
+		const value = app != null ? app.Platform : undefined;
+		AgentFile.setPlatform(value);
+		Workspace.setPlatform(value);
+	} catch (e) {
+		// No App service: the existing probe decides the backend.
+	}
+
 	Avatar.setImages(ctx.GetService("Images"));
 
 	function t(key, args) {

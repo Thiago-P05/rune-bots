@@ -10,6 +10,9 @@ const AGENTFILE = path.resolve(__dirname, "..", "bots", "agentfile.js");
 const AGENTFILE_LUAU = path.resolve(__dirname, "..", "bots", "agentfile.luau");
 const WORKSPACE = path.resolve(__dirname, "..", "bots", "workspace.js");
 const WORKSPACE_LUAU = path.resolve(__dirname, "..", "bots", "workspace.luau");
+const INIT = path.resolve(__dirname, "..", "bots", "init.js");
+const INIT_LUAU = path.resolve(__dirname, "..", "bots", "init.luau");
+const PLUGIN_TOML = path.resolve(__dirname, "..", "bots", "plugin.toml");
 const Model = require("../bots/model");
 
 // The backend caches the detected platform, the home folder and the config folder. A fresh module per test keeps
@@ -445,6 +448,25 @@ test("workspace path helpers are mirrored in JavaScript and Luau", () => {
   const js = fs.readFileSync(WORKSPACE, "utf8");
   const luau = fs.readFileSync(WORKSPACE_LUAU, "utf8");
   assert.equal(scriptLiteral(luau, "ENSURE_POSIX"), scriptLiteral(js, "ENSURE_POSIX"));
+});
+
+// --- Startup wiring and manifest (Task 4) ---
+
+test("startup pins both backends from the App platform in both trees", () => {
+  for (const file of [INIT, INIT_LUAU]) {
+    const code = fs.readFileSync(file, "utf8");
+    assert.ok(code.includes('GetService("App")'), file + " must read the App service");
+    assert.ok(/\.Platform\b/.test(code), file + " must read App.Platform");
+    assert.ok(/AgentFile\.setPlatform\s*\(/.test(code), file + " must call AgentFile.setPlatform");
+    // Workspace caches its own platform for its synchronous path helpers, so both must be set at startup.
+    assert.ok(/Workspace\.setPlatform\s*\(/.test(code), file + " must call Workspace.setPlatform");
+  }
+});
+
+test("manifest declares Windows and Linux only", () => {
+  const toml = fs.readFileSync(PLUGIN_TOML, "utf8");
+  assert.ok(toml.includes('os = ["windows", "linux"]'), "plugin.toml must declare os = [\"windows\", \"linux\"]");
+  assert.ok(!toml.includes("macos"), "plugin.toml must not declare macOS");
 });
 
 async function main() {

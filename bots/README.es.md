@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![OpenCode Rune](https://img.shields.io/badge/OpenCode%20Rune-1.13%2B-6f42c1)](https://github.com/anomalyco/opencode-rune)
-[![Platform](https://img.shields.io/badge/platform-Windows-2ea44f)](#compatibilidad)
+[![Platform](https://img.shields.io/badge/platform-Windows%2FLinux-2ea44f)](#compatibilidad)
 
 [English](README.md) · [Instalación](#instalación) · [Memoria](#cómo-funciona-la-memoria) · [Privacidad](#privacidad)
 
@@ -34,8 +34,9 @@ memoria y rutinas programadas.
 
 1. Copia `bots/` a tu carpeta de plugins de Rune, **o** arranca Rune con `--plugin-dir` apuntando a la carpeta que lo
    contiene. Nunca las dos cosas.
-2. Reinicia Rune. Requisitos: **Windows**, **OpenCode Rune 1.13+**, layout **Side tabs** y `"automations": true` para
-   las rutinas.
+2. Reinicia Rune. Requisitos: **Windows o Linux**, **OpenCode Rune 1.13+**, layout **Side tabs** y
+   `"automations": true` para las rutinas. Arch es la distribución Linux de referencia probada; no se bloquean otras
+   distribuciones.
 3. Abre **Settings › Bots**, crea un bot o adopta un agente existente, y elige un bot principal.
 
 ![Panel de ajustes](docs/images/profile.png)
@@ -69,8 +70,9 @@ El agente necesita PowerShell y red; no necesita admin. No toca tus bots, chats 
 ## Actualización
 
 Rune actualiza **la app**, no los plugins: el host lee la carpeta al arrancar, así que una versión nueva de Bots se
-instala reemplazando esa carpeta. La memoria y los agentes viven en `%USERPROFILE%\.config\opencode`, fuera del plugin,
-y sobreviven a la actualización.
+instala reemplazando esa carpeta. La memoria y los agentes viven en `%USERPROFILE%\.config\opencode` en Windows o en
+`$XDG_CONFIG_HOME/opencode` (por defecto `$HOME/.config/opencode`) en Linux, fuera del plugin, y sobreviven a la
+actualización.
 
 1. Mira la última [release](https://github.com/anak1n-twelf/rune-bots/releases).
 2. Sustituye la carpeta `bots` por la del nuevo `bots-<version>.zip`.
@@ -130,8 +132,11 @@ ventana pierde el foco.
   se usan tras `ctx.contract` con fallback a 1.13.
 - **El árbol JavaScript es el que avanza.** El árbol Luau se mantiene para quien no haya actualizado Rune y solo recibe
   correcciones. Locales, iconos y stores son comunes: un bot creado en una build aparece en la otra.
-- **Solo Windows.** El agente y la memoria se escriben con PowerShell como el usuario que lanzó Rune. Ver
-  [SECURITY.md](https://github.com/anak1n-twelf/rune-bots/blob/main/SECURITY.md). El manifiesto declara la plataforma.
+- **Windows y Linux.** El agente y la memoria se escriben como el usuario que lanzó Rune, con PowerShell en Windows y
+  `sh` POSIX en Linux. La plataforma que informa el servicio App se fija al arrancar, con una sonda de PowerShell como
+  respaldo en los hosts que no la exponen. Arch es la distribución Linux de referencia probada; no se bloquean otras
+  distribuciones. Ver [SECURITY.md](https://github.com/anak1n-twelf/rune-bots/blob/main/SECURITY.md). El manifiesto
+  declara ambas plataformas.
 - Las rutinas dependen de la API experimental de Automations.
 
 ## Privacidad

@@ -9,6 +9,11 @@ under that license, and that you have the rights needed to submit it.
 - Luau files use `--!strict`.
 - Add every user-facing string to both `bots/locales/en.json` and `bots/locales/es.json`.
 - There is no automated UI test. Load the plugin and look at the app.
+- After a change to the file or path backends, run `node dev/test-platform.js`. For a full dependency-free check run
+  `sh dev/check.sh` from the repository root; it runs those tests and verifies the POSIX markers in both source trees
+  and the platform list in `bots/plugin.toml`. Pass a plugin folder as the first argument to check a different
+  checkout, e.g. `sh dev/check.sh path/to/bots`. On Windows, `dev/check.ps1` still loads the plugin in an isolated Rune
+  instance.
 - Do not commit credentials, session ids, real memory files, or personal absolute paths.
 - Do not edit `bots/assets/avatars/LICENSE` or the vendored MIT text in `bots/THIRD_PARTY_NOTICES.md`.
 - If you resync `bots/base_prompts.luau`, update the commit hash in that file and in `bots/THIRD_PARTY_NOTICES.md` in

@@ -24,6 +24,21 @@ return plugin.defineWindow(function(ctx)
 	local process = ctx:GetService("Process")
 	local models = ctx:GetService("Models")
 	local system = ctx:GetService("System")
+
+	-- Pin the file and path backends from the host's OS before any bot write. "App" is absent on older hosts, so guard
+	-- the read: each backend then keeps its own PowerShell-first probe as the fallback. setPlatform ignores values it
+	-- does not know ("macos", "web"), so those also fall back to the probe.
+	pcall(function()
+		local app = ctx:GetService("App")
+		if app ~= nil then
+			local value = (app :: any).Platform
+			if type(value) == "string" then
+				AgentFile.setPlatform(value :: string)
+				Workspace.setPlatform(value :: string)
+			end
+		end
+	end)
+
 	Avatar.setImages(ctx:GetService("Images"))
 
 	local function t(key: string, args: { [string]: any }?): string

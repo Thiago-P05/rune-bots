@@ -6,7 +6,7 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![OpenCode Rune](https://img.shields.io/badge/OpenCode%20Rune-1.13%2B-6f42c1)](https://github.com/anomalyco/opencode-rune)
-[![Platform](https://img.shields.io/badge/platform-Windows-2ea44f)](#compatibility)
+[![Platform](https://img.shields.io/badge/platform-Windows%2FLinux-2ea44f)](#compatibility)
 
 [Feature tour](#feature-tour) · [Install](#installation) · [Using the bots](#using-the-bots) · [How memory works](#how-memory-works) · [Privacy](#privacy) · [Development](#development) · [Español](README.es.md)
 
@@ -99,7 +99,8 @@ metal, flat and fuzzy materials, and the animation pauses when the window loses 
 
 **Requirements**
 
-- **Windows.** The plugin writes its files through PowerShell.
+- **Windows or Linux.** The plugin writes its files through PowerShell on Windows and POSIX `sh` on Linux. Arch is the
+  tested reference Linux distribution; other distros are not blocked.
 - **OpenCode Rune 1.13 or newer.**
 - **Settings › Preferences › Interface layout › Side tabs.** Without Side tabs the Bots section is not drawn.
 - For routines: OpenCode's experimental **Automations** enabled (`"automations": true`). Without it, creating or
@@ -153,8 +154,9 @@ replacing that folder; nothing polls GitHub for you.
 2. Replace the `bots` folder with the `bots` folder from the new `bots-<version>.zip`.
 3. Reload: **Settings › Extensions › Plugins › Bots › Reload**, or restart Rune.
 
-Bot memory and agent files live under `%USERPROFILE%\.config\opencode`, outside the plugin folder, so they survive an
-update. Keeping a copy of the old folder is still a good idea.
+Bot memory and agent files live under `%USERPROFILE%\.config\opencode` on Windows or `$XDG_CONFIG_HOME/opencode`
+(default `$HOME/.config/opencode`) on Linux, outside the plugin folder, so they survive an update. Keeping a copy of the
+old folder is still a good idea.
 
 Or run the updater from a checkout:
 
@@ -216,8 +218,11 @@ with the latest release.
   APIs are used behind `ctx.contract` with a 1.13 fallback.
 - **The JavaScript tree is the one that moves forward.** The Luau tree is kept for people who have not updated Rune
   and gets fixes only. Locales, icons and stores are shared, so a bot made in one build shows up in the other.
-- **Windows only.** Agent and memory files are written through PowerShell as the user who launched Rune. See
-  [SECURITY.md](https://github.com/anak1n-twelf/rune-bots/blob/main/SECURITY.md). `plugin.toml` declares the platform.
+- **Windows and Linux.** Agent and memory files are written as the user who launched Rune, through PowerShell on
+  Windows and POSIX `sh` on Linux. The App service's platform is pinned at startup, with a PowerShell-first probe as
+  the fallback on hosts that do not expose it. Arch is the tested reference Linux distribution; other distros are not
+  blocked. See [SECURITY.md](https://github.com/anak1n-twelf/rune-bots/blob/main/SECURITY.md). `plugin.toml` declares
+  both platforms.
 - On hosts without the newer APIs, clicking a bot may open its settings instead of its chat, and the bot-to-bot tools
   may be absent.
 - Routines depend on OpenCode's experimental Automations API.
@@ -232,10 +237,10 @@ send that prompt on a schedule. The secret-line check is a best-effort pattern. 
 
 | Path | What it is |
 | --- | --- |
-| `plugin.toml` | Manifest: id `bots`, contract `1.15`, Windows, stores `bots` and `prefs`; no `entry` key |
+| `plugin.toml` | Manifest: id `bots`, contract `1.15`, Windows and Linux, stores `bots` and `prefs`; no `entry` key |
 | `init.js` / `init.luau` | Window half: store, adoption, chat, routines, memory review, `bots_*` tools |
 | `model.js` / `model.luau` | Pure model: bot record, prompts, memory files, open work, handoff, secrets, avatars |
-| `agentfile.js` / `agentfile.luau` | PowerShell writer for the agent file and the memory folder |
+| `agentfile.js` / `agentfile.luau` | File writer for the agent file and the memory folder (PowerShell on Windows, POSIX `sh` on Linux) |
 | `panel.js` / `panel.luau` | Settings panel: behavior, memory, team, routines, open work |
 | `view.js` / `view.luau` | Sidebar section and the Settings › Bots page |
 | `team.js` / `team.luau` | Bot-to-bot tools and the activity log |
@@ -252,6 +257,9 @@ and try it. For a change that touches loading, run the isolated checker from the
 ```powershell
 powershell -ExecutionPolicy Bypass -File dev/check.ps1 -Only bots -Root "$env:TEMP\rune-bots-check"
 ```
+
+On any POSIX shell, `sh dev/check.sh` runs the dependency-free platform tests and checks both source trees and the
+manifest without launching Rune. Pass a plugin folder as the first argument to check a different checkout.
 
 ## Contributing
 

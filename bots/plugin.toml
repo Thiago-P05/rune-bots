@@ -6,7 +6,7 @@ description = "Persistent bots built on OpenCode agents: one continuous chat, av
 authors = ["anak1n-twelf"]
 homepage = "https://github.com/anak1n-twelf/rune-bots"
 license = "MIT"
-os = ["windows"]
+os = ["windows", "linux"]
 
 [[stores]]
 name = "bots"

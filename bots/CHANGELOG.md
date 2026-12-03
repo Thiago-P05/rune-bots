@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased — Linux support
+
+- **Linux is now supported alongside Windows.** Agent files and memory are written through a POSIX `sh` backend in
+  `agentfile.js` / `agentfile.luau`; `configDir` honours `XDG_CONFIG_HOME` and falls back to `$HOME/.config/opencode`.
+  Workspace path helpers (`same`, `isAbsolute`, `join`, `trim`) are platform-aware in both trees.
+- **Pinned at startup.** `init.js` / `init.luau` read the host's App `Platform` and set the platform on both
+  `AgentFile` and `Workspace` before any bot write. Hosts without the App service keep the existing PowerShell-first
+  probe, so older Rune builds are unaffected.
+- **Manifest and docs.** `plugin.toml` now declares `os = ["windows", "linux"]`. The READMEs, security notes and this
+  changelog describe both backends and the XDG path. **Arch is the tested reference Linux distribution; other distros
+  are not blocked.**
+- **Unchanged:** contract `1.15`, no new dependencies, and both source trees stay behaviourally identical. Path
+  confinement, symlink/reparse-point rejection, id validation and stdin-only memory payloads are preserved.
+- `dev/check.sh` is a dependency-free POSIX checker: `sh dev/check.sh` runs `dev/test-platform.js` and verifies the
+  platform markers and manifest in both trees.
+
 ## 0.2.1 - 2026-12-03
 
 ### Memory writes
