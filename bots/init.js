@@ -1312,7 +1312,11 @@ module.exports = plugin.defineWindow((ctx) => {
 		runRoutine,
 		i18n,
 		process,
-		memoryPath: (bot) => AgentFile.memoryDir(process, bot.agentId) + "\\MEMORY.md",
+		memoryPath: (bot) => {
+			// memoryDir already uses the platform's separator ("\" on Windows, "/" on Linux).
+			const dir = AgentFile.memoryDir(process, bot.agentId);
+			return dir + (dir.includes("\\") ? "\\" : "/") + "MEMORY.md";
+		},
 		setMain,
 		isMain: Team.isMain,
 		activity: Team.activity,

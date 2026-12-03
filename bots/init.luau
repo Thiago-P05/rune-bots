@@ -1233,7 +1233,9 @@ return plugin.defineWindow(function(ctx)
 		i18n = i18n,
 		process = process,
 		memoryPath = function(bot: Model.Bot): string
-			return AgentFile.memoryDir(process, bot.agentId) .. "\\MEMORY.md"
+			-- memoryDir already uses the platform's separator ("\" on Windows, "/" on Linux).
+			local dir = AgentFile.memoryDir(process, bot.agentId)
+			return dir .. (if string.find(dir, "\\", 1, true) then "\\" else "/") .. "MEMORY.md"
 		end,
 		setMain = setMain,
 		isMain = Team.isMain,

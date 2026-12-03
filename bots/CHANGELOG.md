@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased — Linux support
+## 0.6.0 - 2026-12-03
+
+### Linux support
+
+Contributed by [@rh0kzy](https://github.com/rh0kzy) in #1, validated on Omarchy (Arch-based, aarch64) and Ubuntu
+x86_64 with `dev/test-platform.js` (30/30). Not yet tried in the Rune app on Linux.
 
 - **Linux is now supported alongside Windows.** Agent files and memory are written through a POSIX `sh` backend in
   `agentfile.js` / `agentfile.luau`; `configDir` honours `XDG_CONFIG_HOME` and falls back to `$HOME/.config/opencode`.
@@ -15,6 +20,11 @@
   confinement, symlink/reparse-point rejection, id validation and stdin-only memory payloads are preserved.
 - `dev/check.sh` is a dependency-free POSIX checker: `sh dev/check.sh` runs `dev/test-platform.js` and verifies the
   platform markers and manifest in both trees.
+- **Memory path on Linux.** The bot panel's memory file row joined the path with a backslash, so Linux showed
+  `…/bots/<id>\MEMORY.md`. It now uses the same separator as the folder. Display only; the files were always written
+  to the right place.
+- Both trees carry the change; on Windows only the JavaScript tree runs in the current Rune.
+
 ## 0.5.2 - 2026-12-03
 
 - **The way into All bots never disappears.** Every layout now keeps exactly one: in Grid the last cell is "+N" when
