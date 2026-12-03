@@ -25,6 +25,8 @@ memoria y rutinas programadas.
 - **Panel nativo** de comportamiento, memoria, equipo y rutinas.
 - **Rutinas** como Automations de OpenCode, con *Run now* y una marca oculta que impide que sus turnos enseñen memoria.
 - **23 avatares animados** con seis estados y cinco materiales.
+- **Muchos bots, a mano:** una sola línea de altura fija, ordenada por uso, y un chip al final que abre **Todos los
+  bots**, una lista con búsqueda para llegar a cualquiera sin mover la lista de sesiones.
 - **Un bot principal** que puede leer y cambiar a los demás con las tools `bots_*`; los bots pueden hablar entre ellos
   con `bots_ask`.
 

@@ -86,8 +86,8 @@ folder) and the sidebar appearance: size, pointer-following eyes and the default
 
 1. Copy `bots/` into your Rune plugins folder, **or** start Rune with `--plugin-dir` pointing at the folder that
    contains it. Never both.
-   - Official Rune: `%APPDATA%\rune-opencode\plugins\bots`.
-   - Fork / dev: the folder you passed to `--plugin-dir`.
+   - Plugins folder: `%APPDATA%\rune-opencode\plugins\bots`.
+   - Or the folder you passed to `--plugin-dir`.
 2. Restart Rune. Requirements: **Windows**, **OpenCode Rune 1.13+**, **Side tabs** layout, and `"automations": true`
    for routines.
 3. Open **Settings › Bots**, add a bot or adopt an existing agent, and pick a main bot.

@@ -32,7 +32,7 @@ return plugin.defineWindow(function(ctx)
 
 	local deps = { server = server, toast = toast, t = t, models = models }
 	local bots = store:Value("bots", {})
-	local prefs = store:Value("prefs", { selected = nil, sidebarSize = "medium", followPointer = true, defaultMaterial = "solid" })
+	local prefs = store:Value("prefs", { selected = nil, sidebarSize = "medium", followPointer = true, defaultMaterial = "solid", recent = {} })
 	local changed = ctx:CreateSignal()
 	local agentsVersion = 0
 	local anim = ctx:CreateSignal()
@@ -166,8 +166,27 @@ return plugin.defineWindow(function(ctx)
 	local startChat: (bot: Model.Bot) -> ()
 	local starting: { [string]: boolean } = {}
 
+	-- Opening a chat is also what tells the sidebar which bots matter: the grid is capped, so the ones in view are the
+	-- main bot and the last ones used. One prefs write carries both, as before (recent list first, the newest on top,
+	-- never longer than a few screens' worth).
+	local function rememberBot(id: string)
+		local current = getPrefs()
+		local previous = current.recent or {}
+		local recent: { string } = { id }
+		for _, entry in previous do
+			if entry ~= id and #recent < 40 then
+				table.insert(recent, entry)
+			end
+		end
+		local nextPrefs = table.clone(current)
+		nextPrefs.selected = id
+		nextPrefs.recent = recent
+		prefs:Set(nextPrefs)
+		changed:Fire()
+	end
+
 	local function openChat(bot: Model.Bot)
-		setPref("selected", bot.id)
+		rememberBot(bot.id)
 		local sessionId = bot.sessionId
 		if sessionId == nil then
 			if starting[bot.id] then
@@ -1136,6 +1155,11 @@ return plugin.defineWindow(function(ctx)
 	end)
 
 
+	-- Which slot the bot strip gets decides its shape: a wrapped grid in the sidebar, a single sideways row at the
+	-- window's bottom. 1.14 added sidebar sections; older builds keep the bottom slot.
+	local major, minor = string.match(ctx.contract, "^(%d+)%.(%d+)")
+	local has114 = tonumber(major) == 1 and (tonumber(minor) or 0) >= 14
+
 	local view = View.new({
 		ctx = ctx,
 		server = server,
@@ -1309,9 +1333,6 @@ return plugin.defineWindow(function(ctx)
 		end,
 	})
 
-	local major, minor = string.match(ctx.contract, "^(%d+)%.(%d+)")
-	local has114 = tonumber(major) == 1 and (tonumber(minor) or 0) >= 14
-
 	if has114 then
 		ctx:AddSlot({ id = "bots", at = "sidebar.section", order = 10, render = view.sidebar })
 	else
@@ -1339,6 +1360,13 @@ return plugin.defineWindow(function(ctx)
 		render = view.newDialog,
 	})
 
+	ctx:AddDialog({
+		id = "fleet",
+		title = t("fleet.title"),
+		size = "medium",
+		render = view.fleet,
+	})
+
 	ctx:AddSettingsPage({
 		id = "bots",
 		title = t("settings.title"),
@@ -1358,6 +1386,16 @@ return plugin.defineWindow(function(ctx)
 		keywords = "bots new create agent",
 		run = function()
 			ctx:GetService("Dialog"):Open("new")
+		end,
+	})
+
+	ctx:AddCommand({
+		id = "switch",
+		title = t("command.switch"),
+		description = t("command.switch.description"),
+		keywords = "bots switch fleet list all search",
+		run = function()
+			ctx:GetService("Dialog"):Open("fleet")
 		end,
 	})
 

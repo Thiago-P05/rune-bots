@@ -50,13 +50,32 @@ function folderPicker() {
   return typeof workspace.PickDirectoryAsync === "function";
 }
 
+// The order the sidebar and the fleet list read in: the main bot first, then the ones used most recently, then
+// oldest first. A capped section hides the tail, so what it hides has to be what the user is least likely to want;
+// "newest last" would hide a bot the moment it is created.
 function sortedBots() {
   const list = [];
   // getBots() is a map keyed by bot id (Luau pairs), not an array.
   for (const bot of Object.values(deps.getBots() ?? {})) {
     list.push(bot);
   }
+  const recent = Model.toList(deps.getPrefs().recent);
+  // A recency list is a small array; a bot that never opened ranks after every one that did.
+  const rank = (id) => {
+    const at = recent.indexOf(id);
+    return at < 0 ? recent.length : at;
+  };
   list.sort((a, b) => {
+    const aMain = deps.isMain(a) ? 0 : 1;
+    const bMain = deps.isMain(b) ? 0 : 1;
+    if (aMain !== bMain) {
+      return aMain - bMain;
+    }
+    const aRank = rank(a.id);
+    const bRank = rank(b.id);
+    if (aRank !== bRank) {
+      return aRank - bRank;
+    }
     const aAt = a.createdAt ?? 0;
     const bAt = b.createdAt ?? 0;
     if (aAt !== bAt) {
@@ -86,6 +105,9 @@ const CELLS_X = [-1, -0.5, 0, 0.5, 1];
 const CELLS_Y = [-1, 0, 1];
 
 function botTile(view, bot, size, order, master) {
+  if (preview) {
+    return stillTile(bot, size, master);
+  }
   const [state, age, blend] = deps.animation(bot);
   const follow = deps.getPrefs().followPointer !== false;
   const press = () => {
@@ -192,11 +214,29 @@ function botTile(view, bot, size, order, master) {
   }, children);
 }
 
+/** A tile for the Settings preview: the same box and star, a still avatar, and nothing to press or hover. */
+function stillTile(bot, size, master) {
+  const [avatarId, color] = avatarAndColor(bot);
+  const children = [
+    Sprite.node({ key: "sprite", avatar: avatarId, material: bot.material ?? "solid", color, state: "idle", age: 0, size, t: 0, still: true, pad: 2, zoom: 1.1, label: bot.name }),
+  ];
+  if (master) {
+    const badge = size >= 60 ? 14 : size <= 32 ? 10 : 12;
+    children.push(ui.box({ key: "master", pin: { top: 0, right: 0 }, w: badge, h: badge, align: "center", justify: "center" }, [
+      ui.icon("star", { size: badge - 3, color: "text-strong" }),
+    ]));
+  }
+  return ui.frame({ key: bot.id, w: size + 4, h: size + 4, help: bot.name, label: bot.name }, children);
+}
+
 function sidebar(view, _props) {
   deps.animVersion();
+  deps.changed.Version();
   const list = sortedBots();
   const prefs = deps.getPrefs();
   const size = SIZES[prefs.sidebarSize ?? "medium"] ?? SIZES.medium;
+  const gap = size >= 60 ? 6 : 4;
+  const dialog = deps.ctx.GetService("Dialog");
   const order = [];
   for (const bot of list) {
     order.push(bot.id);
@@ -217,13 +257,10 @@ function sidebar(view, _props) {
       text: deps.t("sidebar.add"),
       variant: "ghost",
       onPress: () => {
-        deps.ctx.GetService("Dialog").Open("new");
+        dialog.Open("new");
       },
     }));
   }
-  // One horizontal line of bots, as the fleet is meant to read: no wrap, so the section's height never depends on
-  // a measured width. Past the section's width the row scrolls sideways instead of pushing Sessions down.
-  const gap = size >= 60 ? 6 : 4;
   // The eyes follow the pointer across the whole bots section, not only on a tile: one grid behind everything,
   // pinned to the section (it takes no room of its own), so the spaces around and between the bots count too.
   const bandRows = [];
@@ -248,13 +285,397 @@ function sidebar(view, _props) {
       bandRows.push(ui.row({ key: "br" + String(gy), grow: 1, w: "full" }, cells));
     }
   }
-  return ui.col({ w: "full", gap: 0 }, [
+  const layout = LAYOUTS.includes(prefs.sidebarLayout) ? prefs.sidebarLayout : DEFAULT_LAYOUT;
+  const body = list.length === 0
+    ? [ui.row({ key: "strip", w: "full", gap: 4, px: 6, pt: 2, align: "center" }, tiles)]
+    : layoutBody(view, list, layout, size, gap, order, fallbackMain);
+  return ui.col({ key: "bots", w: "full", gap: 0 }, [
     bandRows.length > 0
       ? ui.col({ key: "band", pin: { left: 0, right: 0, top: 0, bottom: 0 } }, bandRows)
       : ui.box({ key: "band", w: 0, h: 0 }),
-    ui.text(deps.t("sidebar.title"), { size: 11, weight: "semibold", color: "text-weaker", px: 10, pt: 4 }),
-    ui.row({ w: "full", gap, px: 6, pt: 2, pb: 0, align: "center", scrollX: true }, tiles),
+    ui.text(deps.t("sidebar.title"), { key: "title", size: 11, weight: "semibold", color: "text-weaker", px: 10, pt: 4 }),
+    ...body,
   ]);
+}
+
+/** The bots section's rows for one layout. Shared by the sidebar and by the preview in Settings (`preview` set). */
+function layoutBody(view, list, layout, size, gap, order, fallbackMain) {
+  const isMaster = (bot) => (!preview && deps.isMain(bot)) || (fallbackMain !== null && bot.id === fallbackMain);
+  const isPinned = (bot) => bot.pinned === true;
+  const openFleet = act(() => {
+    deps.ctx.GetService("Dialog").Open("fleet");
+  });
+  const allChip = () => ui.iconButton({
+    key: "all",
+    icon: "chevron-right",
+    label: deps.t("fleet.title"),
+    help: deps.t("fleet.title"),
+    variant: "ghost",
+    size: "small",
+    onPress: openFleet,
+  });
+  // Every layout keeps exactly one way into All bots (the chevron, or the grid's last cell), whatever is pinned: that
+  // list is where bots are unpinned and created.
+  if (layout === "grid") {
+    return gridBody(view, list, size, gap, order, isMaster, isPinned, openFleet);
+  } else if (layout === "pack") {
+    return packBody(view, list, size, gap, order, isMaster, isPinned, allChip);
+  } else if (layout === "teams") {
+    return teamsBody(view, list, size, gap, order, isMaster, isPinned, allChip);
+  }
+  return awakeBody(view, list, size, gap, order, isMaster, isPinned, allChip);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The preview in Settings: the chosen layout drawn with the user's bots, topped up with sample ones to a fleet of
+// PREVIEW_FLEET so the many-bots behaviour shows. Nothing in it reacts: no press, no hover, no animation, so looking
+// at it never opens a chat or makes a session.
+
+const PREVIEW_FLEET = 12;
+const PREVIEW_AVATARS = ["ghost", "rocket", "bunny", "brain", "star", "cloud", "mug", "sprout", "shield", "witch_hat", "controller", "cat"];
+let preview = false;
+
+/** A handler, or nothing while drawing the preview. */
+function act(fn) {
+  return preview ? undefined : fn;
+}
+
+function previewFleet() {
+  const list = sortedBots().slice(0, PREVIEW_FLEET);
+  // The star goes to the main bot when it is among those shown, to the first bot otherwise.
+  const main = list.find((bot) => deps.isMain(bot)) ?? null;
+  // Two samples pinned when the user has pinned none, so the preview shows what a pin does; never the first bot, which
+  // already wears the star.
+  let pins = list.some((bot) => bot.pinned === true) ? 2 : 0;
+  let i = 0;
+  while (list.length < PREVIEW_FLEET) {
+    const pin = list.length > 0 && pins < 2;
+    if (pin) {
+      pins += 1;
+    }
+    list.push({
+      id: "preview-" + String(i),
+      name: deps.t("settings.preview.sample", { n: i + 1 }),
+      avatarId: PREVIEW_AVATARS[i % PREVIEW_AVATARS.length],
+      material: "solid",
+      pinned: pin ? true : undefined,
+    });
+    i += 1;
+  }
+  return [list, (main ?? list[0]).id];
+}
+
+function layoutPreview(view, layout) {
+  const prefs = deps.getPrefs();
+  const size = SIZES[prefs.sidebarSize ?? "medium"] ?? SIZES.medium;
+  const gap = size >= 60 ? 6 : 4;
+  const [list, mainId] = previewFleet();
+  const order = list.map((bot) => bot.id);
+  preview = true;
+  let body;
+  try {
+    body = layoutBody(view, list, layout, size, gap, order, mainId);
+  } finally {
+    preview = false;
+  }
+  return ui.col({ key: "preview", w: 232, gap: 0, pb: 8, radius: 10, fill: "surface-2", border: "border-weak" }, [
+    ui.text(deps.t("sidebar.title"), { key: "title", size: 11, weight: "semibold", color: "text-weaker", px: 10, pt: 6 }),
+    ...body,
+  ]);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Many bots: four ways to share a narrow sidebar, chosen in Settings (`sidebarLayout`).
+
+// "strip" (one sideways row) was dropped in 0.5.2: it cut bots off at the edge. A saved "strip" falls back to the default.
+const LAYOUTS = ["awake", "grid", "pack", "teams"];
+// The grid: at most GRID_COLS by GRID_ROWS cells of tiles a little smaller than the row's; past that the last cell is a
+// "+N" that opens the full list.
+const GRID_COLS = 3;
+const GRID_ROWS = 3;
+// Pinned bots (`bot.pinned`, toggled in the full list or in the bot's panel) are the ones the user wants big: every
+// layout shows them at full size, ahead of the rest.
+const DEFAULT_LAYOUT = "awake";
+// Awake and asleep: how many bots stay full size, and how many sleeping heads the bunk shows before "+N".
+const AWAKE = 3;
+const BUNK_MAX = 14;
+// The pack and the teams: how many faces a closed stack shows.
+const STACK_MAX = 4;
+
+// Panel-local state of the sidebar (not persisted): the pack spread out, the teams opened.
+let packOpen = false;
+const openTeams = {};
+
+function needsYou(state) {
+  return state === "waiting" || state === "blocked";
+}
+function isBusy(state) {
+  return state === "thinking" || state === "working";
+}
+
+/** A small face: still and dimmed while it sleeps, awake (animated, full opacity) under the pointer or while busy. */
+function miniFace(view, bot, mini, order, opts) {
+  const hovered = !preview && deps.hovered() === bot.id;
+  const [state, age, blend] = preview ? ["idle", 0, undefined] : deps.animation(bot);
+  const awake = hovered || isBusy(state) || needsYou(state) || opts.awake === true;
+  const [avatarId, color] = avatarAndColor(bot);
+  const children = [
+    Sprite.node({
+      key: "sprite",
+      avatar: avatarId,
+      material: bot.material ?? "solid",
+      color,
+      state: awake ? state : "idle",
+      age: awake ? age : 0,
+      blend: awake ? blend : undefined,
+      gaze: awake ? deps.gazeFor(bot, order) : undefined,
+      size: mini,
+      t: awake ? clockNow() : 0,
+      still: !awake,
+      pad: 1,
+      zoom: 1.1,
+      label: bot.name,
+    }),
+  ];
+  if (needsYou(state)) {
+    children.push(ui.box({ key: "needs", pin: { top: 0, right: 0 }, w: 6, h: 6, radius: 3, fill: "status-warning" }));
+  }
+  return ui.frame({
+    key: (opts.keyPrefix ?? "m:") + bot.id,
+    w: mini + 2,
+    h: mini + 2,
+    opacity: awake || opts.bright === true ? 1 : 0.55,
+    help: bot.name,
+    label: bot.name,
+    pin: opts.pin,
+    onPress: act(() => {
+      deps.bumpBot(bot.id);
+      deps.openChat(bot);
+    }),
+    onHover: act((event) => {
+      if (event.entered) {
+        deps.setHover(bot.id, 0, 0);
+      } else {
+        deps.setHover(null);
+      }
+    }),
+  }, children);
+}
+
+/** Faces overlapped like a hand of cards, the first on top. Pressing the stack runs `onPress`. */
+function stack(view, bots, mini, order, key, help, onPress) {
+  const shown = bots.slice(0, STACK_MAX);
+  const step = Math.round(mini * 0.7);
+  const w = mini + 2 + step * Math.max(0, shown.length - 1);
+  const faces = [];
+  // The host paints earlier pinned siblings over later ones, so the first face goes first to sit on top.
+  for (let i = 0; i < shown.length; i++) {
+    const bot = shown[i];
+    const [avatarId, color] = avatarAndColor(bot);
+    faces.push(ui.box({ key: "f:" + bot.id, pin: { left: i * step, top: 0 }, w: mini + 2, h: mini + 2, radius: (mini + 2) / 2, fill: "surface-1" }, [
+      Sprite.node({ key: "sprite", avatar: avatarId, material: bot.material ?? "solid", color, state: "idle", age: 0, size: mini, t: 0, still: true, pad: 1, zoom: 1.1, label: bot.name }),
+    ]));
+  }
+  // A frame, not a box: pinned children sit relative to the nearest frame.
+  const parts = [ui.frame({ key: "faces", w, h: mini + 2 }, faces)];
+  if (bots.length > shown.length) {
+    parts.push(ui.text("+" + String(bots.length - shown.length), { key: "more", size: 11, color: "text-weak", noWrap: true }));
+  }
+  return ui.row({ key, gap: 4, align: "center", radius: 6, hover: preview ? undefined : "surface-hover", px: 2, role: "button", label: help, help, onPress: act(onPress) }, parts);
+}
+
+// Awake and asleep: the main bot, the ones that need you and the ones at work stay full size; the rest sleep in a bunk
+// of small still heads that wake under the pointer. Nothing scrolls and the section's height barely moves: a bot that
+// starts working climbs out of the bunk on its own.
+function awakeBody(view, list, size, gap, order, isMaster, isPinned, allChip) {
+  const rank = (bot) => {
+    if (isMaster(bot) || isPinned(bot)) {
+      return 0;
+    }
+    const state = preview ? "idle" : deps.statusOf(bot);
+    return needsYou(state) ? 1 : isBusy(state) ? 2 : 3;
+  };
+  const ranked = list.map((bot, index) => ({ bot, index, rank: rank(bot) }));
+  ranked.sort((a, b) => a.rank - b.rank || a.index - b.index);
+  // Pinned bots never sleep, even past AWAKE; the row wraps when they outnumber its width.
+  const keep = Math.max(AWAKE, ranked.filter((entry) => entry.rank === 0).length);
+  const awake = ranked.slice(0, keep).map((entry) => entry.bot);
+  const awakeIds = new Set(awake.map((bot) => bot.id));
+  const sleepers = list.filter((bot) => !awakeIds.has(bot.id));
+  const awakeTiles = awake.map((bot) => botTile(view, bot, size, order, isMaster(bot)));
+  // With nobody asleep (everyone pinned, or a small fleet) the chevron moves up to the end of the awake row.
+  if (sleepers.length === 0) {
+    awakeTiles.push(allChip());
+  }
+  const rows = [ui.row({ key: "awake", w: "full", gap, px: 6, pt: 2, wrap: true, align: "center" }, awakeTiles)];
+  if (sleepers.length > 0) {
+    const mini = size >= 60 ? 22 : size <= 32 ? 16 : 18;
+    const heads = sleepers.slice(0, BUNK_MAX).map((bot) => miniFace(view, bot, mini, order, {}));
+    if (sleepers.length > BUNK_MAX) {
+      heads.push(ui.text("+" + String(sleepers.length - BUNK_MAX), { key: "more", size: 11, color: "text-weak", noWrap: true }));
+    }
+    rows.push(ui.row({ key: "bunk", w: "full", px: 8, pt: 4, pb: 2, gap: 6, align: "center" }, [
+      ui.row({ key: "heads", grow: 1, minW: 0, gap: 3, wrap: true, align: "center" }, heads),
+      allChip(),
+    ]));
+  }
+  return rows;
+}
+
+// The grid: pinned bots in a full-size row on top, then everyone else in at most GRID_COLS x GRID_ROWS slightly smaller
+// cells, in order of use. The last cell always opens All bots: "+N" when bots are left out, a chevron otherwise (also
+// when every bot is pinned, so the list that unpins them stays one press away). The section never scrolls and never
+// grows past three rows.
+function gridBody(view, list, size, gap, order, isMaster, isPinned, openAll) {
+  const rows = [];
+  const pinned = list.filter(isPinned);
+  const loose = list.filter((bot) => !isPinned(bot));
+  const pinnedTiles = pinned.map((bot) => botTile(view, bot, size, order, isMaster(bot)));
+  const cell = Math.round(size * 0.8);
+  const room = GRID_COLS * GRID_ROWS;
+  const shown = loose.length >= room ? loose.slice(0, room - 1) : loose;
+  const cells = shown.map((bot) => botTile(view, bot, cell, order, isMaster(bot)));
+  const more = loose.length - shown.length;
+  const help = deps.t("fleet.title");
+  cells.push(ui.box({
+    key: "more",
+    w: cell + 4,
+    h: cell + 4,
+    radius: 8,
+    fill: more > 0 ? (preview ? "surface-1" : "surface-2") : undefined,
+    hover: preview ? undefined : "surface-hover",
+    align: "center",
+    justify: "center",
+    role: "button",
+    label: help,
+    help,
+    onPress: openAll,
+  }, [more > 0
+    ? ui.text("+" + String(more), { key: "n", size: 12, weight: "semibold", color: "text-weak", noWrap: true })
+    : ui.icon("chevron-right", { key: "n", size: 16, color: "text-weak" })]));
+  // Everyone pinned: the chevron closes the pinned row rather than sitting on a row of its own.
+  if (loose.length === 0 && pinned.length > 0) {
+    pinnedTiles.push(cells.pop());
+  }
+  if (pinned.length > 0) {
+    rows.push(ui.row({ key: "pinned", w: "full", gap, px: 6, pt: 2, wrap: true, align: "center" }, pinnedTiles));
+  }
+  for (let i = 0; i < cells.length; i += GRID_COLS) {
+    rows.push(ui.row({ key: "grid" + String(i / GRID_COLS), w: "full", gap, px: 6, pt: 2, align: "center" }, cells.slice(i, i + GRID_COLS)));
+  }
+  return rows;
+}
+
+// The pack: the main bot (and any pinned bot) at full size and everyone else in one stack of faces. Pressing the stack
+// spreads the pack into a full row (scrolling sideways); the chevron gathers it again.
+function packBody(view, list, size, gap, order, isMaster, isPinned, allChip) {
+  let leads = list.filter((bot) => isMaster(bot) || isPinned(bot));
+  if (leads.length === 0) {
+    leads = [list[0]];
+  }
+  const leadIds = new Set(leads.map((bot) => bot.id));
+  const rest = list.filter((bot) => !leadIds.has(bot.id));
+  // One lead shares its row with the pack; several (pinned bots) get a wrapped row of their own above it, so the pack
+  // is never pushed off the sidebar's edge.
+  const rows = [];
+  const leadTiles = leads.map((bot) => botTile(view, bot, size, order, isMaster(bot)));
+  let strip = leadTiles;
+  if (leads.length > 1) {
+    rows.push(ui.row({ key: "leads", w: "full", gap, px: 6, pt: 2, wrap: true, align: "center" }, leadTiles));
+    strip = [];
+  }
+  if (rest.length > 0) {
+    if (packOpen && !preview) {
+      strip.push(ui.row({ key: "spread", grow: 1, minW: 0, gap, align: "center", scrollX: true }, rest.map((bot) => botTile(view, bot, size, order, isMaster(bot)))));
+      strip.push(ui.iconButton({
+        key: "gather",
+        icon: "chevron-left",
+        label: deps.t("sidebar.pack.close"),
+        help: deps.t("sidebar.pack.close"),
+        variant: "ghost",
+        size: "small",
+        onPress: () => {
+          packOpen = false;
+          deps.changed.Fire();
+        },
+      }));
+    } else {
+      const mini = Math.round(size * 0.72);
+      strip.push(stack(view, rest, mini, order, "pack", deps.t("sidebar.pack.open"), () => {
+        packOpen = true;
+        deps.changed.Fire();
+      }));
+      strip.push(ui.spacer());
+      strip.push(allChip());
+    }
+  } else if (leads.length > 1) {
+    // Everyone is a lead (all pinned): the chevron closes the leads row.
+    rows[0] = ui.row({ key: "leads", w: "full", gap, px: 6, pt: 2, wrap: true, align: "center" }, [...leadTiles, allChip()]);
+  } else {
+    strip.push(ui.spacer());
+    strip.push(allChip());
+  }
+  if (strip.length > 0) {
+    rows.push(ui.row({ key: "strip", w: "full", gap, px: 6, pt: 2, align: "center" }, strip));
+  }
+  return rows;
+}
+
+// Teams: every bot belongs to a leader (its `leader`, set in its panel, or the main bot). Each leader is a row with
+// its squad as a small stack; pressing the stack opens the team under it.
+function teamsBody(view, list, size, gap, order, isMaster, isPinned, allChip) {
+  const byId = {};
+  for (const bot of list) {
+    byId[bot.id] = bot;
+  }
+  const master = list.find(isMaster) ?? list[0];
+  const leaderIds = new Set([master.id]);
+  for (const bot of list) {
+    if (typeof bot.leader === "string" && byId[bot.leader] != null && bot.leader !== bot.id) {
+      leaderIds.add(bot.leader);
+    }
+  }
+  const teams = {};
+  for (const bot of list) {
+    if (leaderIds.has(bot.id)) {
+      continue;
+    }
+    const leader = typeof bot.leader === "string" && leaderIds.has(bot.leader) ? bot.leader : master.id;
+    (teams[leader] = teams[leader] ?? []).push(bot);
+  }
+  const mini = size >= 60 ? 24 : size <= 32 ? 16 : 20;
+  const rows = [];
+  for (const leader of list.filter((bot) => leaderIds.has(bot.id))) {
+    // A pinned member stands at full size beside its leader instead of hiding in the squad's stack.
+    const members = teams[leader.id] ?? [];
+    const squad = members.filter((bot) => !isPinned(bot));
+    const open = !preview && openTeams[leader.id] === true && squad.length > 0;
+    const parts = [botTile(view, leader, size, order, isMaster(leader))];
+    for (const bot of members.filter(isPinned)) {
+      parts.push(botTile(view, bot, size, order, isMaster(bot)));
+    }
+    if (squad.length > 0) {
+      const help = deps.t(open ? "sidebar.team.close" : "sidebar.team.open", { name: leader.name });
+      const toggle = () => {
+        openTeams[leader.id] = !open;
+        deps.changed.Fire();
+      };
+      parts.push(open
+        ? ui.iconButton({ key: "close", icon: "chevron-down", label: help, help, variant: "ghost", size: "small", onPress: toggle })
+        : stack(view, squad, mini, order, "squad", help, toggle));
+    }
+    // The first team's row ends with the chevron into All bots.
+    if (rows.length === 0) {
+      parts.push(ui.spacer());
+      parts.push(allChip());
+    }
+    rows.push(ui.row({ key: "lead:" + leader.id, w: "full", gap, px: 6, pt: 2, wrap: true, align: "center" }, parts));
+    if (open) {
+      rows.push(ui.row({ key: "team:" + leader.id, w: "full", pl: 18, pr: 6, pt: 2, gap: 4, wrap: true, align: "center" },
+        squad.map((bot) => miniFace(view, bot, Math.round(size * 0.66), order, { keyPrefix: "t:", bright: true }))));
+    }
+  }
+  return rows;
 }
 
 function newDialog(view, _props) {
@@ -375,6 +796,97 @@ function newDialog(view, _props) {
   ]);
 }
 
+// The fleet list: every bot, searchable, one press from its chat. The sidebar is an access strip and stays capped, so
+// this is where "all of them" lives — and the only path to a bot the strip does not show.
+let fleetEditor = null;
+
+function fleet(view, _props) {
+  deps.animVersion();
+  deps.changed.Version();
+  if (fleetEditor === null) {
+    fleetEditor = deps.ctx.CreateEditor("");
+    fleetEditor.Changed.Connect(() => {
+      deps.changed.Fire();
+    });
+  }
+  const query = Model.trim(fleetEditor.Text()).toLowerCase();
+  const dialog = deps.ctx.GetService("Dialog");
+  const rows = [];
+  for (const bot of sortedBots()) {
+    const hay = ((bot.name ?? "") + " " + (bot.description ?? "") + " " + (bot.agentId ?? "")).toLowerCase();
+    if (query !== "" && hay.indexOf(query) < 0) {
+      continue;
+    }
+    const status = deps.statusOf(bot);
+    const [faceAvatar, faceColor] = avatarAndColor(bot);
+    const children = [
+      Sprite.node({ key: "face", avatar: faceAvatar, material: bot.material ?? "solid", color: faceColor, state: "idle", age: 0, size: 30, t: 0, still: true, label: bot.name }),
+      ui.col({ key: "text", grow: 1, gap: 1, minW: 0 }, [
+        ui.text(bot.name, { key: "name", size: 13, weight: "medium", color: "text-strong", noWrap: true, truncate: true }),
+        ui.text(deps.t("status." + status), { key: "status", size: 11, color: "text-weaker", noWrap: true }),
+      ]),
+    ];
+    if (deps.isMain(bot)) {
+      children.push(ui.icon("star", { key: "main", size: 12, color: "text-weak" }));
+    }
+    // The pin sits beside the row, not inside it: pressing it must not also open the bot's chat. It is a toggle that
+    // shows its state: a faint outline pin while loose, a filled, strong, pressed pin while pinned.
+    const pinned = bot.pinned === true;
+    const pinHelp = deps.t(pinned ? "fleet.unpin" : "fleet.pin");
+    const pinButton = ui.iconButton({
+      key: "pin",
+      icon: pinned ? "pin-filled" : "pin",
+      color: pinned ? "text-strong" : "text-weaker",
+      pressed: pinned,
+      label: pinHelp,
+      help: pinHelp,
+      variant: "ghost",
+      size: "small",
+      onPress: () => {
+        deps.updateBot(bot.id, { pinned: pinned ? undefined : true });
+      },
+    });
+    rows.push(ui.row({ key: bot.id, w: "full", gap: 2, align: "center" }, [ui.row({
+      key: "open",
+      grow: 1,
+      minW: 0,
+      h: 44,
+      px: 8,
+      gap: 10,
+      align: "center",
+      radius: 8,
+      hover: "surface-2",
+      role: "button",
+      label: bot.name,
+      onPress: () => {
+        dialog.Close();
+        deps.openChat(bot);
+      },
+    }, children), pinButton]));
+  }
+  if (rows.length === 0) {
+    rows.push(ui.text(deps.t("fleet.empty"), { key: "empty", size: 12, color: "text-weak", px: 2, py: 6 }));
+  }
+  return ui.col({ key: "fleet", w: "full", gap: 10, pad: 14 }, [
+    ui.field({ key: "query", editor: fleetEditor, w: "full", placeholder: deps.t("fleet.search") }),
+    ui.col({ key: "list", w: "full", maxH: 360, minH: 0, scrollY: true, gap: 1 }, rows),
+    // The strip no longer carries a plus: creating a bot is the one rare action, and it belongs at the end of the list
+    // of bots rather than in the section's eyebrow.
+    ui.row({ key: "foot", w: "full", justify: "end" }, [
+      ui.button({
+        key: "new",
+        icon: "plus",
+        text: deps.t("sidebar.add"),
+        variant: "ghost",
+        onPress: () => {
+          dialog.Close();
+          dialog.Open("new");
+        },
+      }),
+    ]),
+  ]);
+}
+
 function gallery() {
   const rows = [];
   const avatars = Model.AVATARS;
@@ -489,6 +1001,18 @@ function settings(view, _props) {
       ])),
     ]),
     ui.settingsList({ title: deps.t("settings.appearance") }, [
+      ui.settingsRow({ id: "layout", title: deps.t("settings.layout"), description: deps.t("settings.layout.description") }, ui.select({
+        key: "layout",
+        value: LAYOUTS.includes(prefs.sidebarLayout) ? prefs.sidebarLayout : DEFAULT_LAYOUT,
+        options: LAYOUTS.map((id) => ({ value: id, label: deps.t("settings.layout." + id) })),
+        onChange: (event) => {
+          deps.setPref("sidebarLayout", event.value ?? DEFAULT_LAYOUT);
+        },
+      })),
+      ui.settingsRow(
+        { id: "layoutPreview", title: deps.t("settings.preview"), description: deps.t("settings.preview.description", { n: PREVIEW_FLEET }) },
+        layoutPreview(view, LAYOUTS.includes(prefs.sidebarLayout) ? prefs.sidebarLayout : DEFAULT_LAYOUT),
+      ),
       ui.settingsRow({ id: "size", title: deps.t("settings.size"), description: deps.t("settings.size.description") }, ui.select({
         key: "size",
         value: prefs.sidebarSize ?? "medium",
@@ -528,6 +1052,7 @@ V.new = function (nextDeps) {
   return {
     sidebar,
     newDialog,
+    fleet,
     panel: (view, props) => {
       const bot = deps.selectedBot();
       if (bot == null) {

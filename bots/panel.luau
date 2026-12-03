@@ -241,6 +241,47 @@ local function confirmButton(view: any, key: string, text: string, confirm: stri
 	})
 end
 
+-- Who leads this bot in the sidebar's Teams layout: the main bot's team, or any other bot's. The main bot leads and
+-- has no row. Only the sidebar reads it, so it is a plain record field with no file rewrite.
+-- Pinned bots stay at full size in every sidebar layout. A plain record field, like the team.
+local function pinRow(view: any, bot: Model.Bot): UiNode
+	return ui.settingsRow({ id = "pin", title = deps.t("config.pin"), description = deps.t("config.pin.description") }, ui.switch({
+		key = "pin",
+		checked = (bot :: any).pinned == true,
+		label = deps.t("config.pin"),
+		onChange = view:Handler(function(event: UiEvent)
+			deps.updateBot(bot.id, { pinned = if event.checked == true then true else nil })
+		end),
+	}))
+end
+
+local function teamRows(view: any, bot: Model.Bot): { UiNode }
+	if deps.isMain(bot) then
+		return { pinRow(view, bot) }
+	end
+	local options = { { value = "", label = deps.t("config.team.main") } }
+	local known: { [string]: boolean } = {}
+	for _, other in deps.getBots() do
+		if other.id ~= bot.id and not deps.isMain(other) then
+			table.insert(options, { value = other.id, label = other.name or other.id })
+			known[other.id] = true
+		end
+	end
+	local leader = (bot :: any).leader
+	local current = if type(leader) == "string" and known[leader] then leader else ""
+	return {
+		pinRow(view, bot),
+		ui.settingsRow({ id = "team", title = deps.t("config.team"), description = deps.t("config.team.description") }, ui.select({
+			key = "team",
+			value = current,
+			options = options,
+			onChange = view:Handler(function(event: UiEvent)
+				deps.updateBot(bot.id, { leader = if event.value and event.value ~= "" then event.value else nil })
+			end),
+		})),
+	}
+end
+
 local function chatButton(view: any, bot: Model.Bot): UiNode
 	return ui.button({
 		text = deps.t(if bot.sessionId then "config.openChat" else "chat.start"),
@@ -358,6 +399,7 @@ local function behavior(view: any, bot: Model.Bot, ed: Editors): UiNode
 			}),
 		})),
 		if #history > 0 then P.wide("history", deps.t("config.history"), deps.t("config.history.description"), ui.col({ gap = 6, w = "full" }, history)) else {},
+		teamRows(view, bot),
 		{
 			ui.settingsRow({ id = "base", title = deps.t("config.base"), description = deps.t("config.base.description") }, ui.select({
 				key = "base",

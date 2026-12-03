@@ -1,5 +1,73 @@
 # Changelog
 
+## 0.5.2 - 2026-12-03
+
+- **The way into All bots never disappears.** Every layout now keeps exactly one: in Grid the last cell is "+N" when
+  bots are left out and a chevron otherwise; with every bot pinned the chevron closes the pinned row. Awake and asleep,
+  The pack and Teams always show the chevron too. Before, pinning every bot hid it and left no way to unpin them.
+- **Clearer pin button** in All bots: a faint outline pin while a bot is loose, a filled, strong, pressed pin while it is
+  pinned. The tooltip says what a press will do ("Pin: always big in the sidebar" / "Pinned: press to unpin").
+- **One row removed.** It cut bots off at the sidebar's edge and Grid covers it. A saved "One row" falls back to Awake
+  and asleep.
+- Both trees carry the change; only the JavaScript tree runs in the current Rune and was checked in the app.
+
+## 0.5.1 - 2026-12-03
+
+### Layout preview in Settings
+
+- Settings > Bots > Sidebar now shows a **Preview** under Sidebar layout: the chosen layout at the chosen bot size,
+  drawn with your bots and topped up with samples to 12 (two of them pinned when none of yours are), so the
+  many-bots behaviour is visible before you have many bots. It redraws as soon as the layout or size changes.
+- The preview is inert: still avatars, no press or hover, so looking at it never opens a chat or creates a session.
+- The sidebar and the preview share one layout function, so they can't drift apart.
+- Both trees carry the change; only the JavaScript tree runs in the current Rune and was checked in the app.
+
+## 0.5.0 - 2026-12-03
+
+### Grid layout and pinned bots
+
+- **Grid**, a fifth sidebar layout: up to 3 x 3 slightly smaller tiles in order of use. A bigger fleet gives the last
+  cell to "+N", which opens All bots; the section never scrolls and never grows past three rows.
+- **Pin.** A pin button on each row of All bots, and a **Pinned** switch in the bot's panel, mark the bots you want big.
+  Every layout shows them at full size ahead of the rest: on top of the grid, always awake in Awake and asleep, beside
+  the main bot in the pack (on a row of their own when there are several), beside their leader in Teams, and fixed at
+  the left of One row while the rest scrolls.
+- Both trees carry the change; only the JavaScript tree runs in the current Rune and was checked in the app.
+
+## 0.4.0 - 2026-12-03
+
+### Three sidebar layouts
+
+Settings > Bots > **Sidebar layout** picks how many bots share the left sidebar:
+
+- **Awake and asleep** (default). The main bot, the bots that need you (waiting or blocked) and the ones at work stay
+  full size; the rest sleep in a bunk of small, still, dimmed heads that wake under the pointer. A bot that starts
+  working climbs out of the bunk on its own. Nothing scrolls; past 14 sleepers a "+N" and the chevron lead to All bots.
+- **The pack.** The main bot at full size and everyone else in one stack of overlapped faces with a "+N". Pressing the
+  stack spreads the pack into a full row; the chevron gathers it again.
+- **Teams.** Each bot belongs to a leader, the main bot unless its panel names another (**Team**, a new row in the bot's
+  panel). Every leader is a row with its squad as a small stack; pressing the stack opens the team under it.
+- **One row** keeps the 0.3.0 strip.
+- Both trees carry the change; only the JavaScript tree runs in the current Rune and was checked in the app.
+
+## 0.3.0 - 2026-12-03
+
+### Many bots
+
+- **One line, a fixed height.** The bots read in a single row whose height does not depend on how many there are, so the
+  session list below never moves. The row scrolls inside its own box (drag or Shift + wheel) instead of growing a second
+  row or pushing the sessions down.
+- **A chevron for the rest.** From the fourth bot on, a small chevron at the end of the row opens **All bots**: a
+  searchable list with each bot's face, status and the main star, one press from its chat and also the *Switch bot*
+  command. It sits after the row, so nothing spills past the section's edge.
+- **No eyebrow chrome.** The count, the magnifier and the plus left the section; only the small **Bots** label stays.
+  Creating a bot lives at the end of the All bots list, in Settings and in the command palette, where a rare action
+  belongs.
+- **Order by use.** The main bot first, then the ones opened most recently (a `recent` list in prefs), then oldest, so
+  the bots you actually work with are the ones on screen.
+- Both trees carry the change; only the JavaScript tree runs in the current Rune and was checked in the app. The
+  Luau tree is kept for older builds.
+
 ## 0.2.1 - 2026-12-03
 
 ### Memory writes

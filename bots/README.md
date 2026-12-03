@@ -30,9 +30,11 @@ and scheduled routines.
 
 ![The bot chat header](docs/images/header.png)
 
-The **Bots** section sits in the left sidebar, above recent sessions, and only needs the **Side tabs** layout. Each row
-is one bot: click it to open its chat, click the gear to open its settings. The same avatars are used everywhere, so a
-bot is recognisable at a glance.
+The **Bots** section sits in the left sidebar, above recent sessions, and only needs the **Side tabs** layout. Each
+avatar is one bot: click it to open its chat. They read in a single line of fixed height, so the session list never
+moves, in order of use — the main bot first, then the ones you opened last. When the line is longer than the sidebar a
+chip at its end opens **All bots**, a searchable list of every bot, also in the command palette as *Switch bot*, so a
+fleet of thirty is still one press away. The same avatars are used everywhere, so a bot is recognisable at a glance.
 
 ### Settings that match the app
 
@@ -109,8 +111,8 @@ metal, flat and fuzzy materials, and the animation pauses when the window loses 
 
 1. Copy the `bots` folder into your Rune plugins folder, **or** start Rune with `--plugin-dir` pointing at the folder
    that contains `bots/`. Use one of the two methods, never both.
-   - Official Rune: `%APPDATA%\rune-opencode\plugins\bots`.
-   - Fork / dev: the folder you passed to `--plugin-dir`.
+   - Plugins folder: `%APPDATA%\rune-opencode\plugins\bots`.
+   - Or the folder you passed to `--plugin-dir`.
 2. Restart Rune.
 3. Open **Settings › Bots** to add your first bot, or adopt one of your existing agents.
 4. Pick a **main bot**: only it can read and change the others through the `bots_*` tools.

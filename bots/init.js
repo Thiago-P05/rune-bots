@@ -57,7 +57,7 @@ module.exports = plugin.defineWindow((ctx) => {
 
 	const deps = { server, toast, t, models };
 	const bots = store.Value("bots", {});
-	const prefs = store.Value("prefs", { sidebarSize: "medium", followPointer: true, defaultMaterial: "solid" });
+	const prefs = store.Value("prefs", { sidebarSize: "medium", followPointer: true, defaultMaterial: "solid", recent: [] });
 	const changed = ctx.CreateSignal();
 	let agentsVersion = 0;
 	const anim = ctx.CreateSignal();
@@ -210,8 +210,23 @@ module.exports = plugin.defineWindow((ctx) => {
 	// host has to register the folder and the session) joins the one in flight instead of making a second chat.
 	const starting = {};
 
+	// Opening a chat is also what tells the sidebar which bots matter: the grid is capped, so the ones in view are the
+	// main bot and the last ones used. One prefs write carries both, as before (recent list first, the newest on top,
+	// never longer than a few screens' worth).
+	function rememberBot(id) {
+		const current = getPrefs();
+		const recent = [id];
+		for (const entry of Model.toList(current.recent)) {
+			if (entry !== id && recent.length < 40) {
+				recent.push(entry);
+			}
+		}
+		prefs.Set({ ...current, selected: id, recent });
+		changed.Fire();
+	}
+
 	async function openChat(bot) {
-		setPref("selected", bot.id);
+		rememberBot(bot.id);
 		if (bot.sessionId == null) {
 			if (starting[bot.id] === true) {
 				return;
@@ -1229,6 +1244,11 @@ module.exports = plugin.defineWindow((ctx) => {
 		}
 	});
 
+	// Which slot the bot strip gets decides its shape: a wrapped grid in the sidebar, a single sideways row at the
+	// window's bottom. 1.14 added sidebar sections; older builds keep the bottom slot.
+	const contractMatch = /^(\d+)\.(\d+)/.exec(ctx.contract);
+	const has114 = contractMatch != null && Number(contractMatch[1]) === 1 && Number(contractMatch[2]) >= 14;
+
 	const view = View.new({
 		ctx,
 		server,
@@ -1415,9 +1435,6 @@ module.exports = plugin.defineWindow((ctx) => {
 		},
 	});
 
-	const contractMatch = /^(\d+)\.(\d+)/.exec(ctx.contract);
-	const has114 = contractMatch != null && Number(contractMatch[1]) === 1 && Number(contractMatch[2]) >= 14;
-
 	if (has114) {
 		ctx.AddSlot({ id: "bots", at: "sidebar.section", order: 10, render: view.sidebar });
 	} else {
@@ -1445,6 +1462,13 @@ module.exports = plugin.defineWindow((ctx) => {
 		render: view.newDialog,
 	});
 
+	ctx.AddDialog({
+		id: "fleet",
+		title: t("fleet.title"),
+		size: "medium",
+		render: view.fleet,
+	});
+
 	ctx.AddSettingsPage({
 		id: "bots",
 		title: t("settings.title"),
@@ -1464,6 +1488,16 @@ module.exports = plugin.defineWindow((ctx) => {
 		keywords: "bots new create agent",
 		run: () => {
 			ctx.GetService("Dialog").Open("new");
+		},
+	});
+
+	ctx.AddCommand({
+		id: "switch",
+		title: t("command.switch"),
+		description: t("command.switch.description"),
+		keywords: "bots switch fleet list all search",
+		run: () => {
+			ctx.GetService("Dialog").Open("fleet");
 		},
 	});
 

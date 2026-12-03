@@ -261,6 +261,50 @@ function confirmButton(view, key, text, confirm, variant, disabled, run) {
   });
 }
 
+// Who leads this bot in the sidebar's Teams layout: the main bot's team, or any other bot's. The main bot leads and
+// has no row. Only the sidebar reads it, so it is a plain record field with no file rewrite.
+// Pinned bots stay at full size in every sidebar layout. A plain record field, like the team.
+function pinRow(bot) {
+  return ui.settingsRow(
+    { id: "pin", title: deps.t("config.pin"), description: deps.t("config.pin.description") },
+    ui.switch({
+      key: "pin",
+      checked: bot.pinned === true,
+      label: deps.t("config.pin"),
+      onChange: (event) => {
+        deps.updateBot(bot.id, { pinned: event.checked === true ? true : undefined });
+      },
+    }),
+  );
+}
+
+function teamRow(bot) {
+  if (deps.isMain(bot)) {
+    return [pinRow(bot)];
+  }
+  const options = [{ value: "", label: deps.t("config.team.main") }];
+  for (const other of Object.values(deps.getBots() ?? {})) {
+    if (other.id !== bot.id && !deps.isMain(other)) {
+      options.push({ value: other.id, label: other.name ?? other.id });
+    }
+  }
+  const current = typeof bot.leader === "string" && options.some((option) => option.value === bot.leader) ? bot.leader : "";
+  return [
+    pinRow(bot),
+    ui.settingsRow(
+      { id: "team", title: deps.t("config.team"), description: deps.t("config.team.description") },
+      ui.select({
+        key: "team",
+        value: current,
+        options,
+        onChange: (event) => {
+          deps.updateBot(bot.id, { leader: event.value ? event.value : undefined });
+        },
+      }),
+    ),
+  ];
+}
+
 function chatButton(view, bot) {
   return ui.button({
     text: deps.t(bot.sessionId != null ? "config.openChat" : "chat.start"),
@@ -447,6 +491,7 @@ function behavior(view, bot, ed) {
           },
         }),
       ),
+      ...teamRow(bot),
       ui.settingsRow(
         { id: "model", title: deps.t("config.model"), description: deps.t("config.model.description") },
         ui.select({
