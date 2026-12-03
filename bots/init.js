@@ -66,9 +66,23 @@ module.exports = plugin.defineWindow((ctx) => {
 		disposed = true;
 	});
 
+	// The store hands records back as data objects: their lists (memories, archive, open work, skills, history) are
+	// index-keyed, not arrays, so for...of, spread and .length fail on them. Every reader downstream gets plain arrays
+	// from here instead. The result is cached while the store keeps returning the same value, so identity stays stable
+	// and writeFiles can still tell "compaction changed nothing" by comparing references.
+	let botsCache = { source: null, value: {} };
 	function getBots() {
 		const value = bots.Get();
-		return typeof value === "object" && value !== null ? value : {};
+		const source = typeof value === "object" && value !== null ? value : {};
+		if (botsCache.source === source) {
+			return botsCache.value;
+		}
+		const normalized = {};
+		for (const [id, bot] of Object.entries(source)) {
+			normalized[id] = typeof bot === "object" && bot !== null ? Model.withLists(bot) : bot;
+		}
+		botsCache = { source, value: normalized };
+		return normalized;
 	}
 
 	function setBots(nextBots) {

@@ -117,6 +117,37 @@ M.preview = function preview(text, max) {
   return cutBytes(line, limit - 1) + "…";
 };
 
+// The store hands records back as data objects: their lists are index-keyed, not arrays, so for...of, spread and
+// .length all fail on them. Returns a plain array for anything list-shaped, and [] for nil.
+M.toList = function toList(value) {
+  if (Array.isArray(value)) {
+    return value;
+  }
+  if (!isTable(value)) {
+    return [];
+  }
+  if (typeof value.length === "number") {
+    const out = [];
+    for (let index = 0; index < value.length; index++) {
+      out.push(value[index]);
+    }
+    return out;
+  }
+  return Object.values(value);
+};
+
+// A bot record whose list fields are plain arrays, for the code that iterates them (compaction, MEMORY.md, the agent
+// prompt, the handoff). Everything else is copied as it is.
+M.withLists = function withLists(bot) {
+  const copy = { ...bot };
+  copy.memories = M.toList(bot.memories);
+  copy.archive = M.toList(bot.archive);
+  copy.openWork = M.toList(bot.openWork);
+  copy.skills = M.toList(bot.skills);
+  copy.history = M.toList(bot.history);
+  return copy;
+};
+
 // A JSON answer as a list: { data = [...] } or [...].
 M.listOf = function listOf(json) {
   if (!isTable(json)) {
