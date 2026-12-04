@@ -170,7 +170,7 @@ replace a junction. Details: [Updating](bots/README.md#updating).
 powershell -ExecutionPolicy Bypass -File dev/check.ps1 -Only bots -Root "$env:TEMP\rune-bots-check"
 ```
 
-Use a different `-Root` per run. Add `-Exe D:/path/to/opencode-desktop.exe` for the daily build. The isolated instance
+Use a different `-Root` per run. Add `-Exe C:/path/to/opencode-desktop.exe` for the daily build. The isolated instance
 replaces the OpenCode background service while it runs, so do not run it from inside the app you are using.
 
 On Linux, run the dependency-free backend checks without Rune:
