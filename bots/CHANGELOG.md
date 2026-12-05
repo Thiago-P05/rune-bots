@@ -1,5 +1,35 @@
 # Changelog
 
+## 0.6.2 - 2026-12-05
+
+### Avatars survive the host's image cap
+
+- **Fixed:** after Rune dev-538 every `Images.FromSvg` is tagged with the plugin's VM and the least recently used ids
+  are evicted beyond **32 live images per plugin**. That cap was written for embed screenshots and silently swallowed
+  avatars too, so the avatar grid in a bot's Profile went blank (only the selected cell's plate remained) and, with
+  the sidebar open, the sidebar tiles, the panel header and the grid flashed as ids were evicted under each other.
+  With the sidebar closed the panel alone needs 29 ids, which fits; that is why the bug only showed with it open.
+- **Stills left the decoded-id path.** The grid, the still tiles and the faces are now drawn from data URLs
+  (`Avatar.frame` through `ui.image` `src`): the host keeps those source-keyed, deduplicated by content hash, on a
+  separate budget, so they never touch the VM cap.
+- **The animated stream is bounded.** Two frames ahead instead of five, one request per step (a new state, mood, gaze
+  cell or blend resets that guard so the new pose is never skipped), frames two steps old released as the step
+  advances, the sidebar gaze quantized to 0.25 so the hover grid cannot multiply entries, and a hard budget of 28
+  live ids released least-recently-used first in the plugin, so the host never evicts a frame still being drawn. A
+  decode in flight counts as clock activity only until it settles, and expires after 1 s.
+
+### Also in this release
+
+- **The 12 Hz clock repaints only when there is something to animate.** `tickLive` now reports whether any bot's
+  state changed and whether one is busy or waiting, and `anim` fires only then. An idle or sleeping fleet used to
+  rebuild every tile twelve times a second for a still picture (6-9 ms a tick). Only the JavaScript tree was
+  checked in the app; the Luau mirror carries the same edits.
+
+- **Double click on a bot opens its panel.** One click still opens the chat. A second click on the same bot within
+  0.4 s also brings the bot's panel (its settings tab beside the chat) to the front; until now the panel was only
+  listed in the background. Rune reports presses only, so the double click is timed in the plugin. Both trees carry it.
+
+
 ## 0.6.1 - 2026-12-03
 
 ### Sidebar crash with every bot pinned

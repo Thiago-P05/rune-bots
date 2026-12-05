@@ -46,8 +46,19 @@ function S.node(args: Args): UiNode
 		gaze = gaze,
 		blend = args.blend,
 	}
-	local image: any = Avatar.stream(args.avatar, args.material, args.color, input, px, args.still)
-	local url: string? = nil
+	-- Stills go through Avatar.frame as a data URL: the host stores those source-keyed (deduped by content hash)
+	-- on a separate budget, outside the per-plugin VM image cap that evicts FromSvg ids beyond 32 live images.
+	-- Animated sprites keep the decoded-id stream, where a shown frame can serve while the next one decodes.
+	local url: string? = if args.still then Avatar.frame(args.avatar, args.material, args.color, input, px) else nil
+	local image: any = if args.still then nil else Avatar.stream(args.avatar, args.material, args.color, input, px, false)
+	local body: UiNode
+	if url ~= nil then
+		body = ui.image({ key = "body", src = url, w = draw, h = draw, label = args.label })
+	elseif image ~= nil then
+		body = ui.image({ key = "body", image = image, w = draw, h = draw, label = args.label })
+	else
+		body = ui.box({ key = "body", w = draw, h = draw })
+	end
 	return ui.frame({
 		key = args.key,
 		w = box,
@@ -65,11 +76,7 @@ function S.node(args: Args): UiNode
 		onHover = args.onHover,
 		label = args.label,
 		help = args.help,
-	}, {
-		if url ~= nil or image ~= nil
-			then ui.image({ key = "body", src = url, image = image, w = draw, h = draw, label = args.label })
-			else ui.box({ key = "body", w = draw, h = draw }),
-	})
+	}, { body })
 end
 
 return S

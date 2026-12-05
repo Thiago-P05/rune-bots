@@ -121,8 +121,7 @@ local function botTile(view: any, bot: Model.Bot, size: number, order: { string 
 	local state, age, blend = deps.animation(bot)
 	local follow = deps.getPrefs().followPointer ~= false
 	local press = view:Handler(function()
-		deps.bumpBot(bot.id)
-		deps.openChat(bot)
+		deps.pressBot(bot)
 	end)
 	local overlay: { UiNode } = {}
 	if follow then
@@ -295,8 +294,7 @@ local function miniFace(view: any, bot: Model.Bot, mini: number, order: { string
 		help = bot.name,
 		label = bot.name,
 		onPress = act(view:Handler(function()
-			deps.bumpBot(bot.id)
-			deps.openChat(bot)
+			deps.pressBot(bot)
 		end)),
 		onHover = act(view:Handler(function(event: UiEvent)
 			if event.entered then

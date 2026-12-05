@@ -220,14 +220,35 @@ function frame(avatarId, material, color, input, size) {
 A.frame = frame;
 
 // Animated frames: every frame is an image the host decodes off the UI thread, so a frame is requested a few steps
-// before its time (a pose is a pure function of time) and the newest loaded frame is shown meanwhile.
+// before its time (a pose is a pure function of time) and the newest loaded frame is shown meanwhile. Stills do not
+// come through here any more: sprite.js serves them as data URLs (Avatar.frame), which the host stores source-keyed
+// on a separate budget, outside the per-plugin VM cap (32 live ids, LRU-evicted on every FromSvg since dev-538).
 let images = null;
-const LEAD = 5;
+const LEAD = 2;
 const BLEND_S = 0.4;
-/** @type {Record<string, {id: any, used: number}>} */
+// Hard budget on live animated ids owned by this module, kept below the host cap so the host never has to evict:
+// our own least recently used entries (never a shown frame) are released first.
+const MAX_LIVE = 28;
+/** @type {Record<string, {id: any, used: number, streamKey: string, step: number}>} */
 const entries = {};
 /** @type {Record<string, any>} */
 const shown = {};
+// The highest step requested per stream key: a settle-triggered re-render inside the same step must not insert
+// again, or every decode starts the next one (the render -> insert -> settle loop).
+/** @type {Record<string, number>} */
+const requested = {};
+/** @type {Record<string, number>} */
+const seenStep = {};
+/** @type {Record<string, string>} */
+const lastVariant = {};
+/** @type {Record<string, number>} */
+const refusals = {};
+// Stream keys with a frame still decoding, mapped to an expiry (module clock seconds): the 12 Hz clock reads this
+// through Avatar.pending() and keeps repainting while a decode is genuinely in flight, but a key whose surface
+// went away expires instead of holding the fleet at 12 Hz forever.
+/** @type {Map<string, number>} */
+const pending = new Map();
+const PENDING_TTL = 1;
 let lastSweep = 0.0;
 
 function setImages(service) {
@@ -235,6 +256,47 @@ function setImages(service) {
 }
 
 A.setImages = setImages;
+
+function pendingAdd(streamKey) {
+  pending.set(streamKey, clock() + PENDING_TTL);
+}
+
+function pendingDrop(streamKey) {
+  pending.delete(streamKey);
+}
+
+// Releases one entry's host id and forgets it. The caller picks entries that are safe to drop (never a shown frame).
+function releaseEntry(key) {
+  const entry = entries[key];
+  if (entry === undefined) {
+    return;
+  }
+  images.Release(entry.id);
+  delete entries[key];
+}
+
+// Keeps the live animated ids at or below MAX_LIVE by releasing the least recently used entries that are not
+// currently shown, so the host-side LRU eviction never fires for ids we still draw.
+function ensureBudget() {
+  let live = Object.keys(entries).length;
+  while (live >= MAX_LIVE) {
+    const keep = new Set(Object.values(shown));
+    let lruKey = null;
+    let lruUsed = Infinity;
+    for (const key of Object.keys(entries)) {
+      const entry = entries[key];
+      if (!keep.has(entry.id) && entry.used < lruUsed) {
+        lruUsed = entry.used;
+        lruKey = key;
+      }
+    }
+    if (lruKey === null) {
+      break;
+    }
+    releaseEntry(lruKey);
+    live -= 1;
+  }
+}
 
 function sweep(now) {
   if (now - lastSweep < 3) {
@@ -248,6 +310,7 @@ function sweep(now) {
   for (const [key, entry] of Object.entries(entries)) {
     if (now - entry.used > 3 && !keep.has(entry.id)) {
       images.Release(entry.id);
+      pending.delete(entry.streamKey);
       delete entries[key];
     }
   }
@@ -262,7 +325,38 @@ function stream(avatarId, material, color, input, size, still) {
   const gaze = input.gaze;
   const streamKey = [avatarId, material, color, String(size), gaze ? "g" : "-"].join("|");
   let current = undefined;
-  const last = still ? 0 : LEAD;
+  // On a new step, release this key's frames from before the previous step: without this every animated key
+  // keeps ~3 s of history (42 ids at 12 fps) alive against the host cap.
+  if (seenStep[streamKey] === undefined || step > seenStep[streamKey]) {
+    const advancing = seenStep[streamKey] !== undefined;
+    seenStep[streamKey] = step;
+    if (advancing) {
+      for (const key of Object.keys(entries)) {
+        const entry = entries[key];
+        if (entry.streamKey === streamKey && entry.step < step - 1 && entry.id !== shown[streamKey]) {
+          releaseEntry(key);
+        }
+      }
+    }
+  }
+  // A new state, mood, gaze cell or blend is a different pose at the same step: the requested-step guard must not
+  // skip it, or a tile keeps the old variant until an unrelated render (the eyes would not follow the pointer).
+  const gazeNow = gaze ? (Math.round(gaze.x * 4) / 4).toFixed(2) + "," + (Math.round(gaze.y * 4) / 4).toFixed(2) : "-";
+  const variant = [input.state, input.mood ?? "", gazeNow, input.blend ? input.blend.state : "-"].join("|");
+  if (lastVariant[streamKey] !== variant) {
+    lastVariant[streamKey] = variant;
+    requested[streamKey] = step - 1;
+  }
+  // Every animated key holds LEAD+2 ids; past five keys on screen that alone would pass MAX_LIVE, so the prefetch
+  // shrinks to one frame ahead (3 ids per key) and the host still never evicts.
+  const liveKeys = (() => {
+    const seenKeys = new Set();
+    for (const entry of Object.values(entries)) {
+      seenKeys.add(entry.streamKey);
+    }
+    return seenKeys.size;
+  })();
+  const last = still ? 0 : (liveKeys > 5 ? 1 : LEAD);
   for (let k = 0; k <= last; k++) {
     const ahead = k / FPS;
     const blend = input.blend;
@@ -284,24 +378,66 @@ function stream(avatarId, material, color, input, size, still) {
     };
     const key = [
       streamKey, input.state, input.mood ?? "", String(step + k), String(Math.floor((shifted.age ?? 0) * FPS)),
-      gaze ? gaze.x.toFixed(2) + "," + gaze.y.toFixed(2) : "-",
+      // Quantized to 0.25: the sidebar gaze grid would otherwise multiply entries by its 15 cells.
+      gaze ? (Math.round(gaze.x * 4) / 4).toFixed(2) + "," + (Math.round(gaze.y * 4) / 4).toFixed(2) : "-",
       shiftedBlend ? shiftedBlend.state + "," + shiftedBlend.t.toFixed(2) : "-",
     ].join("|");
     let entry = entries[key];
+    let status = "";
+    let force = false;
+    if (entry !== undefined && k === 0) {
+      status = images.State(entry.id).status;
+      if (status === "failed") {
+        // The host dropped this id (see MAX_LIVE above). Forget the entry and request it again below — once,
+        // bypassing the requested-step guard — while the last shown frame keeps serving meanwhile. With the
+        // budget above this should be rare; it stays as the safety net for surfaces this module did not budget.
+        delete entries[key];
+        pendingDrop(streamKey);
+        entry = undefined;
+        status = "";
+        force = true;
+      }
+    }
+    let attempted = false;
     if (entry === undefined) {
-      const theRig = rig(avatarId);
-      const pose = Motion.pose({ seed: theRig.seed, time: shifted.time, state: shifted.state, mood: shifted.mood, age: shifted.age, gaze, blend: shiftedBlend });
-      const id = images.FromSvg(Frame.svg(theRig, pose, shifted.time, size, color, dressers[material] || dressers.flat));
-      if (id !== undefined && id !== null) {
-        entry = { id, used: now };
-        entries[key] = entry;
+      const wantStep = step + k;
+      const reqMax = requested[streamKey] ?? -1;
+      if (force || wantStep > reqMax || (k === 0 && shown[streamKey] === undefined)) {
+        ensureBudget();
+        const theRig = rig(avatarId);
+        const pose = Motion.pose({ seed: theRig.seed, time: shifted.time, state: shifted.state, mood: shifted.mood, age: shifted.age, gaze, blend: shiftedBlend });
+        attempted = true;
+        const id = images.FromSvg(Frame.svg(theRig, pose, shifted.time, size, color, dressers[material] || dressers.flat));
+        if (id !== undefined && id !== null) {
+          entry = { id, used: now, streamKey, step: wantStep };
+          entries[key] = entry;
+          requested[streamKey] = Math.max(reqMax, wantStep);
+          refusals[streamKey] = 0;
+        } else {
+          // The host refused the image outright (store not started): retry at most every ~10 s of steps instead
+          // of refreshing the pending TTL on every render and holding the clock at 12 Hz.
+          refusals[streamKey] = (refusals[streamKey] ?? 0) + 1;
+          if (refusals[streamKey] > 3) {
+            requested[streamKey] = wantStep + FPS * 10;
+          }
+        }
       }
     }
     if (entry !== undefined) {
       entry.used = now;
-      if (k === 0 && images.State(entry.id).status === "loaded") {
-        current = entry.id;
+      if (k === 0) {
+        if (status === "") {
+          status = images.State(entry.id).status;
+        }
+        if (status === "loaded") {
+          current = entry.id;
+          pendingDrop(streamKey);
+        } else {
+          pendingAdd(streamKey);
+        }
       }
+    } else if (k === 0 && attempted) {
+      pendingAdd(streamKey);
     }
   }
   if (current !== undefined) {
@@ -312,5 +448,18 @@ function stream(avatarId, material, color, input, size, still) {
 }
 
 A.stream = stream;
+
+// True while any requested frame is still decoding, expiring each key PENDING_TTL seconds
+// after its last attempt. The animation clock treats this like activity so a decode in
+// flight gets its repaint, without a stale key holding an idle fleet at 12 Hz.
+A.pending = () => {
+  const now = clock();
+  for (const key of Array.from(pending.keys())) {
+    if (pending.get(key) <= now) {
+      pending.delete(key);
+    }
+  }
+  return pending.size > 0;
+};
 
 module.exports = A;

@@ -393,10 +393,13 @@ return plugin.defineWindow(function(ctx)
 	-- The bot's state from its session: waiting while it needs the user, thinking then working while a turn runs,
 	-- done for a while after it, blocked when the turn failed, idle otherwise. "waiting" needs the detailed status
 	-- (1.15+); on 1.13 the busy and lastErrorStatus pair drives the rest as before.
-	function tickLive()
+	function tickLive(): any
 		local now = os.clock()
+		local changed = false
+		local busyAny = false
 		for _, bot in getBots() do
 			local entry = liveOf(bot)
+			local before = entry.state
 			local session = if bot.sessionId then sessions:Get(bot.sessionId) else nil
 			local status = if session ~= nil and type(session.status) == "string" then session.status else nil
 			local waiting = status == "waiting-permission" or status == "waiting-question"
@@ -422,8 +425,23 @@ return plugin.defineWindow(function(ctx)
 			elseif entry.state == "done" and now - entry.since > 8 then
 				setState(entry, "idle", now)
 			end
+			if entry.wasBusy ~= (busy or waiting) then
+				changed = true
+			end
 			entry.wasBusy = busy or waiting
+			if entry.state ~= before then
+				changed = true
+			end
+			if entry.wasBusy then
+				busyAny = true
+			end
 		end
+		if Avatar.pending() then
+			-- A requested frame is still decoding (or was just re-requested after the host evicted
+			-- its id): keep repainting until it settles, even with an idle fleet.
+			busyAny = true
+		end
+		return { changed = changed, busy = busyAny }
 	end
 
 	local function statusOf(bot: Model.Bot): string
@@ -446,6 +464,32 @@ return plugin.defineWindow(function(ctx)
 		end
 		bursts[id] = burst
 		anim:Fire()
+	end
+
+	-- A press opens the chat; a second press on the same bot within DOUBLE_PRESS seconds also brings the bot's panel
+	-- (its settings tab beside the chat) to the front. Rune reports presses only, so the double click is timed here.
+	local DOUBLE_PRESS = 0.4
+	local lastPress: { [string]: number } = {}
+	local function pressBot(bot: Model.Bot)
+		local now = os.clock()
+		local previous = lastPress[bot.id]
+		local double = previous ~= nil and now - previous <= DOUBLE_PRESS
+		if double then
+			lastPress[bot.id] = nil
+		else
+			lastPress[bot.id] = now
+		end
+		bumpBot(bot.id)
+		openChat(bot)
+		if double then
+			local fresh = getBots()[bot.id] or bot
+			local sessionId = fresh.sessionId
+			if sessionId ~= nil then
+				pcall(function()
+					layout:OpenPanel(PANEL, { sessionId = sessionId })
+				end)
+			end
+		end
 	end
 
 	local function animation(bot: Model.Bot): (string, number, any?)
@@ -1151,8 +1195,10 @@ return plugin.defineWindow(function(ctx)
 			focusSignal:Connect(function(hasFocus: boolean)
 				focused = hasFocus
 				if hasFocus then
-					tickLive()
-					anim:Fire()
+					local now = tickLive()
+					if now.changed or now.busy then
+						anim:Fire()
+					end
 				end
 			end)
 		end)
@@ -1168,8 +1214,12 @@ return plugin.defineWindow(function(ctx)
 					break
 				end
 				if any then
-					tickLive()
-					anim:Fire()
+					local now = tickLive()
+					-- An idle fleet has nothing to animate: firing here rebuilt every tile at 12 Hz for
+					-- a still picture (6-9 ms a tick). Fire only on a change, or while one is busy.
+					if now.changed or now.busy then
+						anim:Fire()
+					end
 				end
 			end
 		end
@@ -1207,6 +1257,7 @@ return plugin.defineWindow(function(ctx)
 		models = models,
 		animation = animation,
 		bumpBot = bumpBot,
+		pressBot = pressBot,
 		setHover = setHover,
 		setBand = setBand,
 		clearHover = clearHover,

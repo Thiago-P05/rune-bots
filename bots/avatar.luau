@@ -192,17 +192,79 @@ function A.frame(avatarId: string, material: string, color: string, input: Motio
 end
 
 -- Animated frames: every frame is an image the host decodes off the UI thread, so a frame is requested a few steps
--- before its time (a pose is a pure function of time) and the newest loaded frame is shown meanwhile.
+-- before its time (a pose is a pure function of time) and the newest loaded frame is shown meanwhile. Stills do not
+-- come through here any more: sprite serves them as data URLs (Avatar.frame), which the host stores source-keyed
+-- on a separate budget, outside the per-plugin VM cap (32 live ids, LRU-evicted on every FromSvg since dev-538).
 local images: any = nil
-local LEAD = 5
+local LEAD = 2
 local BLEND_S = 0.4
-type Entry = { id: any, used: number }
+-- Hard budget on live animated ids owned by this module, kept below the host cap so the host never has to evict:
+-- our own least recently used entries (never a shown frame) are released first.
+local MAX_LIVE = 28
+type Entry = { id: any, used: number, streamKey: string, step: number }
 local entries: { [string]: Entry } = {}
 local shown: { [string]: any } = {}
+-- The highest step requested per stream key: a settle-triggered re-render inside the same step must not insert
+-- again, or every decode starts the next one (the render -> insert -> settle loop).
+local requested: { [string]: number } = {}
+local seenStep: { [string]: number } = {}
+local lastVariant: { [string]: string } = {}
+local refusals: { [string]: number } = {}
+-- Stream keys with a frame still decoding, mapped to an expiry (module clock seconds): the 12 Hz clock reads this
+-- through Avatar.pending() and keeps repainting while a decode is genuinely in flight, but a key whose surface
+-- went away expires instead of holding the fleet at 12 Hz forever.
+local pending: { [string]: number } = {}
+local PENDING_TTL = 1
 local lastSweep = 0.0
 
 function A.setImages(service: any)
 	images = service
+end
+
+local function pendingAdd(streamKey: string)
+	pending[streamKey] = os.clock() + PENDING_TTL
+end
+
+local function pendingDrop(streamKey: string)
+	pending[streamKey] = nil
+end
+
+-- Releases one entry's host id and forgets it. The caller picks entries that are safe to drop (never a shown frame).
+local function releaseEntry(key: string)
+	local entry = entries[key]
+	if entry == nil then
+		return
+	end
+	images:Release(entry.id)
+	entries[key] = nil
+end
+
+-- Keeps the live animated ids at or below MAX_LIVE by releasing the least recently used entries that are not
+-- currently shown, so the host-side LRU eviction never fires for ids we still draw.
+local function ensureBudget()
+	local live = 0
+	for _ in entries do
+		live += 1
+	end
+	while live >= MAX_LIVE do
+		local keep: { [any]: boolean } = {}
+		for _, id in shown do
+			keep[id] = true
+		end
+		local lruKey: string? = nil
+		local lruUsed = math.huge
+		for key, entry in entries do
+			if not keep[entry.id] and entry.used < lruUsed then
+				lruUsed = entry.used
+				lruKey = key
+			end
+		end
+		if lruKey == nil then
+			break
+		end
+		releaseEntry(lruKey)
+		live -= 1
+	end
 end
 
 local function sweep(now: number)
@@ -217,6 +279,7 @@ local function sweep(now: number)
 	for key, entry in entries do
 		if now - entry.used > 3 and not keep[entry.id] then
 			images:Release(entry.id)
+			pending[entry.streamKey] = nil
 			entries[key] = nil
 		end
 	end
@@ -231,7 +294,48 @@ function A.stream(avatarId: string, material: string, color: string, input: Moti
 	local gaze = input.gaze
 	local streamKey = table.concat({ avatarId, material, color, tostring(size), if gaze then "g" else "-" }, "|")
 	local current: any = nil
-	for k = 0, (if still then 0 else LEAD) do
+	-- On a new step, release this key's frames from before the previous step: without this every animated key
+	-- keeps ~3 s of history (42 ids at 12 fps) alive against the host cap.
+	local prevStep = seenStep[streamKey]
+	if prevStep == nil or step > prevStep then
+		seenStep[streamKey] = step
+		if prevStep ~= nil then
+			local stale: { string } = {}
+			for key, entry in entries do
+				if entry.streamKey == streamKey and entry.step < step - 1 and entry.id ~= shown[streamKey] then
+					table.insert(stale, key)
+				end
+			end
+			for _, key in stale do
+				releaseEntry(key)
+			end
+		end
+	end
+	-- A new state, mood, gaze cell or blend is a different pose at the same step: the requested-step guard must not
+	-- skip it, or a tile keeps the old variant until an unrelated render (the eyes would not follow the pointer).
+	local gazeNow = if gaze then string.format("%.2f,%.2f", math.floor(gaze.x * 4 + 0.5) / 4, math.floor(gaze.y * 4 + 0.5) / 4) else "-"
+	local variant = table.concat({ input.state, input.mood or "", gazeNow, if input.blend then input.blend.state else "-" }, "|")
+	if lastVariant[streamKey] ~= variant then
+		lastVariant[streamKey] = variant
+		requested[streamKey] = step - 1
+	end
+	-- Every animated key holds LEAD+2 ids; past five keys on screen that alone would pass MAX_LIVE, so the prefetch
+	-- shrinks to one frame ahead (3 ids per key) and the host still never evicts.
+	local liveKeySet: { [string]: boolean } = {}
+	for _, entry in entries do
+		liveKeySet[entry.streamKey] = true
+	end
+	local liveKeys = 0
+	for _ in liveKeySet do
+		liveKeys += 1
+	end
+	local last = LEAD
+	if still then
+		last = 0
+	elseif liveKeys > 5 then
+		last = 1
+	end
+	for k = 0, last do
 		local ahead = k / FPS
 		local blend = input.blend
 		local shiftedBlend: Motion.Blend? = nil
@@ -250,26 +354,68 @@ function A.stream(avatarId: string, material: string, color: string, input: Moti
 			gaze = gaze,
 			blend = shiftedBlend,
 		}
+		-- Gaze is quantized to 0.25 in the entry key: the sidebar gaze grid would otherwise multiply entries by its 15 cells.
 		local key = table.concat({
 			streamKey, input.state, input.mood or "", tostring(step + k), tostring(math.floor((shifted.age or 0) * FPS)),
-			if gaze then string.format("%.2f,%.2f", gaze.x, gaze.y) else "-",
+			if gaze then string.format("%.2f,%.2f", math.floor(gaze.x * 4 + 0.5) / 4, math.floor(gaze.y * 4 + 0.5) / 4) else "-",
 			if shiftedBlend then string.format("%s,%.2f", shiftedBlend.state, shiftedBlend.t) else "-",
 		}, "|")
 		local entry = entries[key]
+		local status = ""
+		local force = false
+		if entry ~= nil and k == 0 then
+			status = images:State(entry.id).status
+			if status == "failed" then
+				-- The host dropped this id (see MAX_LIVE above). Forget the entry and request it again below, once,
+				-- bypassing the requested-step guard, while the last shown frame keeps serving meanwhile. With the
+				-- budget above this should be rare; it stays as the safety net for surfaces this module did not budget.
+				entries[key] = nil
+				pendingDrop(streamKey)
+				entry = nil
+				status = ""
+				force = true
+			end
+		end
+		local attempted = false
 		if entry == nil then
-			local rig = A.rig(avatarId)
-			local pose = Motion.pose({ seed = rig.seed, time = shifted.time, state = shifted.state, mood = shifted.mood, age = shifted.age, gaze = gaze, blend = shiftedBlend })
-			local id = images:FromSvg(Frame.svg(rig, pose, shifted.time, size, color, dressers[material] or dressers.flat))
-			if id ~= nil then
-				entry = { id = id, used = now }
-				entries[key] = entry
+			local wantStep = step + k
+			local reqMax = requested[streamKey] or -1
+			if force or wantStep > reqMax or (k == 0 and shown[streamKey] == nil) then
+				ensureBudget()
+				local rig = A.rig(avatarId)
+				local pose = Motion.pose({ seed = rig.seed, time = shifted.time, state = shifted.state, mood = shifted.mood, age = shifted.age, gaze = gaze, blend = shiftedBlend })
+				attempted = true
+				local id = images:FromSvg(Frame.svg(rig, pose, shifted.time, size, color, dressers[material] or dressers.flat))
+				if id ~= nil then
+					entry = { id = id, used = now, streamKey = streamKey, step = wantStep }
+					entries[key] = entry
+					requested[streamKey] = math.max(reqMax, wantStep)
+					refusals[streamKey] = 0
+				else
+					-- The host refused the image outright (store not started): retry at most every ~10 s of steps instead
+					-- of refreshing the pending TTL on every render and holding the clock at 12 Hz.
+					refusals[streamKey] = (refusals[streamKey] or 0) + 1
+					if refusals[streamKey] > 3 then
+						requested[streamKey] = wantStep + FPS * 10
+					end
+				end
 			end
 		end
 		if entry ~= nil then
 			entry.used = now
-			if k == 0 and images:State(entry.id).status == "loaded" then
-				current = entry.id
+			if k == 0 then
+				if status == "" then
+					status = images:State(entry.id).status
+				end
+				if status == "loaded" then
+					current = entry.id
+					pendingDrop(streamKey)
+				else
+					pendingAdd(streamKey)
+				end
 			end
+		elseif k == 0 and attempted then
+			pendingAdd(streamKey)
 		end
 	end
 	if current ~= nil then
@@ -277,6 +423,23 @@ function A.stream(avatarId: string, material: string, color: string, input: Moti
 	end
 	sweep(now)
 	return current or shown[streamKey]
+end
+
+-- True while any requested frame is still decoding, expiring each key PENDING_TTL seconds
+-- after its last attempt. The animation clock treats this like activity so a decode in
+-- flight gets its repaint, without a stale key holding an idle fleet at 12 Hz.
+function A.pending(): boolean
+	local now = os.clock()
+	local expired: { string } = {}
+	for key, expiry in pending do
+		if expiry <= now then
+			table.insert(expired, key)
+		end
+	end
+	for _, key in expired do
+		pending[key] = nil
+	end
+	return next(pending) ~= nil
 end
 
 return A

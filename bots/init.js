@@ -452,8 +452,11 @@ module.exports = plugin.defineWindow((ctx) => {
 	// (1.15+); on 1.13 the busy and lastErrorStatus pair drives the rest as before.
 	function tickLive() {
 		const now = clock();
+		let changed = false;
+		let busyAny = false;
 		for (const bot of Object.values(getBots())) {
 			const entry = liveOf(bot);
+			const before = entry.state;
 			const session = bot.sessionId != null ? sessions.Get(bot.sessionId) : null;
 			const status = session != null && typeof session.status === "string" ? session.status : null;
 			const waiting = status === "waiting-permission" || status === "waiting-question";
@@ -479,8 +482,23 @@ module.exports = plugin.defineWindow((ctx) => {
 			} else if (entry.state === "done" && now - entry.since > 8) {
 				setState(entry, "idle", now);
 			}
+			if (entry.wasBusy !== (busy || waiting)) {
+				changed = true;
+			}
 			entry.wasBusy = busy || waiting;
+			if (entry.state !== before) {
+				changed = true;
+			}
+			if (entry.wasBusy) {
+				busyAny = true;
+			}
 		}
+		if (Avatar.pending()) {
+			// A requested frame is still decoding (or was just re-requested after the host evicted
+			// its id): keep repainting until it settles, even with an idle fleet.
+			busyAny = true;
+		}
+		return { changed: changed, busy: busyAny };
 	}
 
 	function statusOf(bot) {
@@ -503,6 +521,33 @@ module.exports = plugin.defineWindow((ctx) => {
 		}
 		bursts[id] = burst;
 		anim.Fire();
+	}
+
+	// A press opens the chat; a second press on the same bot within DOUBLE_PRESS seconds also brings the bot's panel
+	// (its settings tab beside the chat) to the front. Rune reports presses only, so the double click is timed here.
+	const DOUBLE_PRESS = 0.4;
+	const lastPress = {};
+	function pressBot(bot) {
+		const now = clock();
+		const previous = lastPress[bot.id];
+		const double = previous != null && now - previous <= DOUBLE_PRESS;
+		if (double) {
+			delete lastPress[bot.id];
+		} else {
+			lastPress[bot.id] = now;
+		}
+		bumpBot(bot.id);
+		openChat(bot);
+		if (double) {
+			const sessionId = (getBots()[bot.id] ?? bot).sessionId;
+			if (sessionId != null) {
+				try {
+					layout.OpenPanel(PANEL, { sessionId });
+				} catch (e) {
+					// The chat is already open; the panel is the extra.
+				}
+			}
+		}
 	}
 
 	// Returns [state, age, blend]: the view reads it as `const [state, age, blend] = deps.animation(bot)`.
@@ -1240,8 +1285,10 @@ module.exports = plugin.defineWindow((ctx) => {
 			focusSignal.Connect((hasFocus) => {
 				focused = hasFocus;
 				if (hasFocus) {
-					tickLive();
-					anim.Fire();
+					const now = tickLive();
+					if (now.changed || now.busy) {
+						anim.Fire();
+					}
 				}
 			});
 		} catch (e) {
@@ -1255,8 +1302,12 @@ module.exports = plugin.defineWindow((ctx) => {
 			if (focused) {
 				const any = Object.keys(getBots()).length > 0;
 				if (any) {
-					tickLive();
-					anim.Fire();
+					const now = tickLive();
+					// An idle fleet has nothing to animate: firing here rebuilt every tile at 12 Hz for
+					// a still picture (6-9 ms a tick). Fire only on a change, or while one is busy.
+					if (now.changed || now.busy) {
+						anim.Fire();
+					}
 				}
 			}
 		}
@@ -1289,6 +1340,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		models,
 		animation,
 		bumpBot,
+		pressBot,
 		setHover,
 		setBand,
 		clearHover,

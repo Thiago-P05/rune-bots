@@ -23,7 +23,13 @@ function node(args) {
     gaze,
     blend: args.blend,
   };
-  const image = Avatar.stream(args.avatar, args.material, args.color, input, px, args.still);
+  // Stills go through Avatar.frame as a data URL: the host stores those source-keyed (deduped by content hash)
+  // on a separate budget, outside the per-plugin VM image cap that evicts FromSvg ids beyond 32 live images.
+  // Animated sprites keep the decoded-id stream, where a shown frame can serve while the next one decodes.
+  const src = args.still
+    ? Avatar.frame(args.avatar, args.material, args.color, input, px)
+    : undefined;
+  const image = args.still ? undefined : Avatar.stream(args.avatar, args.material, args.color, input, px, false);
   return ui.frame({
     key: args.key,
     w: box,
@@ -42,9 +48,11 @@ function node(args) {
     label: args.label,
     help: args.help,
   }, [
-    image !== undefined && image !== null
-      ? ui.image({ key: "body", image, w: draw, h: draw, label: args.label })
-      : ui.box({ key: "body", w: draw, h: draw }),
+    src !== undefined && src !== null
+      ? ui.image({ key: "body", src, w: draw, h: draw, label: args.label })
+      : image !== undefined && image !== null
+        ? ui.image({ key: "body", image, w: draw, h: draw, label: args.label })
+        : ui.box({ key: "body", w: draw, h: draw }),
   ]);
 }
 

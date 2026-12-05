@@ -111,8 +111,7 @@ function botTile(view, bot, size, order, master) {
   const [state, age, blend] = deps.animation(bot);
   const follow = deps.getPrefs().followPointer !== false;
   const press = () => {
-    deps.bumpBot(bot.id);
-    deps.openChat(bot);
+    deps.pressBot(bot);
   };
   const overlay = [];
   if (follow) {
@@ -449,8 +448,7 @@ function miniFace(view, bot, mini, order, opts) {
     label: bot.name,
     pin: opts.pin,
     onPress: act(() => {
-      deps.bumpBot(bot.id);
-      deps.openChat(bot);
+      deps.pressBot(bot);
     }),
     onHover: act((event) => {
       if (event.entered) {
