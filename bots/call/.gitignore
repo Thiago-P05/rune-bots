@@ -1,0 +1,5 @@
+.env
+jobs.json
+node_modules/
+callsettings.json
+projects.json

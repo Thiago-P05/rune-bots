@@ -1,0 +1,937 @@
+"use strict";
+
+// Internal, optional: the phone UI that lives in call/ as a Rune feature of the bots plugin. init.js loads this module
+// inside a try/catch, so deleting call/ (or an older host without one of these services) leaves every other
+// registration untouched. The .luau tree has no call feature on purpose.
+//
+// The host gives a plugin no API for its own folder: App:PluginDataDir is the data folder, not the plugin folder. So
+// the call folder is resolved from this module's location (`__dirname`, else `module.filename`), which the JS runtime
+// normally provides; without either one the feature reports "could not find the call folder" instead of guessing.
+//
+// The child's environment carries the two ports and the per-window bridge token, and nothing else: the provider keys
+// and agent ids live in call/.env, which call/lib/config.mjs loads itself when the server starts. No key ever travels
+// through this module.
+
+function dirOf(filename) {
+	const text = String(filename);
+	const cut = Math.max(text.lastIndexOf("/"), text.lastIndexOf("\\"));
+	return cut > 0 ? text.slice(0, cut) : null;
+}
+
+function moduleDir() {
+	try {
+		if (typeof __dirname === "string" && __dirname !== "") {
+			return __dirname;
+		}
+	} catch (e) {
+		// No __dirname in this runtime: try the module record below.
+	}
+	try {
+		if (typeof module === "object" && module != null && typeof module.filename === "string" && module.filename !== "") {
+			return dirOf(module.filename);
+		}
+	} catch (e) {
+		// No module.filename either: findDir() returns null and the feature declines to start.
+	}
+	return null;
+}
+
+function joinPath(dir, name) {
+	const base = String(dir).replace(/[\\/]+$/, "");
+	return base + (base.includes("\\") ? "\\" : "/") + name;
+}
+
+// task.wait is the host's frame clock (init.js uses it); plain Node, where the test runs, has no task global.
+function sleep(seconds) {
+	try {
+		if (typeof task !== "undefined" && task != null && typeof task.wait === "function") {
+			return task.wait(seconds);
+		}
+	} catch (e) {
+		// Fall through to the timer.
+	}
+	return new Promise((resolve) => setTimeout(resolve, Math.max(0, seconds) * 1000));
+}
+
+const HEALTH_TIMEOUT_MS = 15000;
+const HEALTH_STEP_MS = 150;
+const ERROR_LIMIT = 120;
+const DEFAULT_OPTIONS = Object.freeze({ closeOnHangup: true, autoDial: true, captions: true, openChat: false });
+
+function create(ctx, deps) {
+	const options = deps != null ? deps : {};
+	const t = typeof options.t === "function" ? options.t : (key) => key;
+	const log = typeof options.log === "function" ? options.log : () => {};
+	const focusSession = typeof options.focusSession === "function" ? options.focusSession : null;
+	const routedSessionId = typeof options.routedSessionId === "function" ? options.routedSessionId : null;
+	// The bridge token the call server puts in front of the OpenCode tools it exposes, made once per window by init.js,
+	// which passes it as `getBridgeToken`. A plain `bridgeToken` (function or string) is still accepted for older
+	// callers. It is not a provider key: those are read from call/.env by the server itself.
+	const bridgeToken =
+		typeof options.getBridgeToken === "function"
+			? options.getBridgeToken
+			: typeof options.bridgeToken === "function"
+				? options.bridgeToken
+				: typeof options.bridgeToken === "string"
+					? () => options.bridgeToken
+					: null;
+	// A folder override exists for the test: the real runtime resolves the folder from this module's location.
+	const dirOverride = typeof options.callDir === "function" ? options.callDir : null;
+	const healthTimeoutMs =
+		typeof options.healthTimeoutMs === "number" && options.healthTimeoutMs > 0 ? options.healthTimeoutMs : HEALTH_TIMEOUT_MS;
+	const healthStepMs = typeof options.healthStepMs === "number" && options.healthStepMs >= 0 ? options.healthStepMs : HEALTH_STEP_MS;
+	const onCallEnded = typeof options.onCallEnded === "function" ? options.onCallEnded : null;
+	const onAnswer = typeof options.onAnswer === "function" ? options.onAnswer : null;
+	const fixedPort = typeof options.fixedPort === "number" && options.fixedPort > 0 ? options.fixedPort : 0;
+
+	// Every host service comes from ctx.GetService inside create, so a fake ctx is enough to test the module. Older
+	// hosts throw for a service they do not have: null then, and available() turns the feature off.
+	function service(name) {
+		try {
+			return ctx != null && typeof ctx.GetService === "function" ? ctx.GetService(name) : null;
+		} catch (e) {
+			return null;
+		}
+	}
+
+	const system = service("System");
+	const processService = service("Process");
+	const http = service("Http");
+	const browser = service("Browser");
+	const toast = service("Toast");
+
+	let child = null;
+	let port = null;
+	// Incremented by stop() so an in-flight start() cannot assign a stale child/port after a reset.
+	let runId = 0;
+	// Last call options seen from the server (callsettings.json), so render code can read them synchronously.
+	let callOptions = { ...DEFAULT_OPTIONS };
+	let starting = null;
+	let disposed = false;
+	let dir = null;
+	let dirRead = false;
+	/** The page each bot's call tab shows, so a redraw reuses it instead of opening another. */
+	const pages = new Map();
+
+	function callDir() {
+		if (!dirRead) {
+			dirRead = true;
+			dir = moduleDir();
+		}
+		return dir;
+	}
+
+	// The runtime gives a plugin neither __dirname nor module.filename (measured on the official app), so outside Node
+	// the call folder is looked up: Rune loads plugins from <data>/rune-opencode/plugins/<id>. Two host paths point at
+	// that <data> folder: App:LogsDir() on Windows (logs sit under the data folder) and App:PluginDataDir() on every
+	// platform. On Linux logs live under ~/.local/state and the plugins under ~/.local/share, so LogsDir alone misses
+	// the folder; the plugin data folder always resolves to <data>/rune-opencode/plugin-data/<id>. A short node
+	// one-liner picks the candidate that really holds server.mjs.
+	async function findDir() {
+		if (dirOverride != null) {
+			const value = dirOverride();
+			return typeof value === "string" && value !== "" ? value : null;
+		}
+		const direct = callDir();
+		if (direct != null) {
+			return direct;
+		}
+		const app = service("App");
+		const roots = [];
+		for (const name of ["LogsDir", "PluginDataDir"]) {
+			let value = null;
+			try {
+				value = app != null && typeof app[name] === "function" ? app[name]() : null;
+			} catch (e) {
+				value = null;
+			}
+			const match = typeof value === "string" ? /^(.*?[\\/]rune-opencode)(?:[\\/]|$)/i.exec(value) : null;
+			if (match != null && !roots.includes(match[1])) {
+				roots.push(match[1]);
+			}
+		}
+		if (roots.length === 0 || processService == null || typeof processService.RunAsync !== "function") {
+			return null;
+		}
+		const candidates = roots.map((root) => {
+			const sep = root.includes("\\") ? "\\" : "/";
+			return root + sep + ["plugins", "bots", "call"].join(sep);
+		});
+		try {
+			const script =
+				"const fs=require('fs'),os=require('os'),p=require('path');" +
+				"const c=JSON.parse(process.argv[1]);" +
+				"try{const d=process.env.XDG_DATA_HOME||p.join(os.homedir(),'.local','share');" +
+				"c.push(p.join(d,'rune-opencode','plugins','bots','call'))}catch(e){}" +
+				"process.stdout.write(c.find(x=>fs.existsSync(x+'/server.mjs'))||'')";
+			const out = await processService.RunAsync({ program: "node", args: ["-e", script, JSON.stringify(candidates)] });
+			const text = out != null && out.ok === true && typeof out.stdout === "string" ? out.stdout.trim() : "";
+			if (text !== "") {
+				dir = text;
+				return text;
+			}
+		} catch (e) {
+			// node missing or the call failed: the caller reports it.
+		}
+		return null;
+	}
+
+	// Spawning may fail for reasons the plugin cannot fix (no node on PATH, a refused spawn). A failure is a reason
+	// record `{ key, args }`: text() turns it into the localized line the panel shows under Retry, and the toast and
+	// the host log get the same line when the feature opened on its own (the menu item and the command).
+	function fail(key, args) {
+		return { key, args };
+	}
+
+	function textOf(value) {
+		if (value == null) {
+			return t("call.notReady");
+		}
+		if (typeof value === "string") {
+			return value;
+		}
+		return value.args == null ? t(value.key) : t(value.key, value.args);
+	}
+
+	function report(value) {
+		const message = textOf(value);
+		push(message);
+	}
+
+	function push(message) {
+		try {
+			log(message);
+		} catch (e) {
+			// Logging is best effort.
+		}
+		if (toast == null || typeof toast.Show !== "function") {
+			return;
+		}
+		try {
+			toast.Show({ title: t("call.menu"), description: message, variant: "error" });
+		} catch (e) {
+			// A toast that cannot show is not a failure of the feature.
+		}
+	}
+
+	function cut(text, limit) {
+		const value = String(text ?? "");
+		return value.length > limit ? value.slice(0, limit) : value;
+	}
+
+	// A program that never started reports through Exited as "not found" when node is not on PATH; anything else is
+	// the system refusing the spawn, and its own text is what the user needs.
+	function reasonForError(text) {
+		return /ENOENT|not found|no such file/i.test(text) ? "call.nodeMissing" : "call.spawnFailed";
+	}
+
+	function errorReason(text) {
+		const reason = reasonForError(text);
+		return reason === "call.spawnFailed" ? fail(reason, { error: cut(text, ERROR_LIMIT) }) : fail(reason);
+	}
+
+	// The child's environment: the two ports and, when the window has one, the bridge token. The provider keys are not
+	// here on purpose: call/.env holds them and the server loads that file.
+	function callEnv(page, serve) {
+		const out = { PORT: String(page), OPENCODE_SERVE_PORT: String(serve) };
+		let token = null;
+		try {
+			token = bridgeToken != null ? bridgeToken() : null;
+		} catch (e) {
+			token = null;
+		}
+		if (typeof token === "string" && token !== "") {
+			out.BRIDGE_TOOL_TOKEN = token;
+		}
+		return out;
+	}
+
+	// Opt-in trace (zero cost by default; never spawns a child node process per line).
+	const traceEnabled = options.trace === true;
+	function trace(message) {
+		if (!traceEnabled || typeof log !== "function") {
+			return;
+		}
+		try {
+			log(String(message).slice(0, 400));
+		} catch (e) {
+			// Tracing is best effort.
+		}
+	}
+
+	async function healthy(value) {
+		if (http == null || typeof http.FetchAsync !== "function") {
+			return false;
+		}
+		try {
+			const answer = await http.FetchAsync({
+				url: `http://127.0.0.1:${value}/api/health`,
+				method: "GET",
+				timeout: 2,
+			});
+			return answer != null && answer.ok === true && answer.json != null && answer.json.ok === true;
+		} catch (e) {
+			return false;
+		}
+	}
+
+	// One child per window: the first ensure() starts it and later ones reuse it until stop(). Returns
+	// `[port, null]`, or `[null, reason]` with the localized reason the caller shows.
+	async function start() {
+		const myRun = runId;
+		if (system == null || typeof system.FreePort !== "function") {
+			return [null, fail("call.portMissing")];
+		}
+		if (processService == null || typeof processService.Spawn !== "function") {
+			return [null, fail("call.nodeMissing")];
+		}
+		trace('start: begin');
+		const folder = await findDir();
+		trace('start: folder=' + folder);
+		if (folder == null) {
+			return [null, fail("call.dirNotFound")];
+		}
+		// Prefer a stable origin (127.0.0.1:<fixedPort>) when available so Rune's "Always allow" mic permission
+		// persists across restarts; fall back to an ephemeral port if another window already holds it.
+		let page = 0;
+		if (fixedPort > 0 && !(await healthy(fixedPort))) {
+			page = fixedPort;
+		} else {
+			page = system.FreePort();
+		}
+		const serve = system.FreePort();
+		if (typeof page !== "number" || typeof serve !== "number" || page === serve) {
+			return [null, fail("call.portMissing")];
+		}
+		let handle = null;
+		let spawnError = null;
+		try {
+			handle = processService.Spawn({
+				program: "node",
+				args: [joinPath(folder, "server.mjs")],
+				env: callEnv(page, serve),
+				cwd: folder,
+			});
+		} catch (e) {
+			spawnError = e != null && e.message != null ? String(e.message) : String(e);
+		}
+		trace('start: spawned handle=' + (handle != null) + ' err=' + spawnError + ' port=' + page);
+		if (handle == null) {
+			const text = spawnError ?? "";
+			return [null, errorReason(text)];
+		}
+		// A handle exists even for a program that never started (node missing): Exited then carries the error.
+		let startError = null;
+		try {
+			if (handle.Exited != null && typeof handle.Exited.Connect === "function") {
+				handle.Exited.Connect((exit) => {
+					if (exit != null && exit.error != null) {
+						startError = String(exit.error);
+					}
+				});
+			}
+		} catch (e) {
+			// Without the signal the health poll alone decides.
+		}
+		const deadline = Date.now() + healthTimeoutMs;
+		let up = false;
+		let stepMs = healthStepMs;
+		while (!disposed && runId === myRun && Date.now() < deadline) {
+			if (await healthy(page)) {
+				up = true;
+				break;
+			}
+			if (startError != null) {
+				trace('start: exited ' + startError);
+				break;
+			}
+			await sleep(stepMs / 1000);
+			stepMs = Math.min(stepMs * 1.5, 500);
+		}
+		trace('start: up=' + up);
+		if (!up || disposed || runId !== myRun) {
+			try {
+				if (typeof handle.Kill === "function") {
+					handle.Kill();
+				}
+			} catch (e) {
+				// Already gone.
+			}
+			return [null, startError != null ? errorReason(startError) : fail("call.notReady")];
+		}
+		child = handle;
+		port = page;
+		watchHangups(page, myRun);
+		return [page, null];
+	}
+
+	// Closes the call tab when the user hangs up. Rune's browser ignores the page's own window.close(), and a
+	// third-party plugin may not close tabs, but the built-in Browser plugin's "close" command (mod+w) closes the
+	// focused tab: right after the hang-up press that is the call tab. The server counts hang-ups in /api/health.
+	async function watchHangups(value, myRun) {
+		const commands = service("Commands");
+		if (commands == null || typeof commands.Run !== "function" || http == null) {
+			return;
+		}
+		let last = null;
+		let lastCloses = null;
+		let lastCallLogs = 0;
+		let lastLiveAnswers = 0;
+		let rounds = 0;
+		while (!disposed && runId === myRun && port === value) {
+			// Keep the cached options fresh (the panel's autoDial link reads them), every ~30 s.
+			if (rounds++ % 38 === 0) {
+				await request(value, "GET", "/api/settings");
+			}
+			let ends = null;
+			let closes = null;
+			let callLogCount = null;
+			let liveAnswerCount = null;
+			try {
+				const answer = await http.FetchAsync({ url: `http://127.0.0.1:${value}/api/health`, method: "GET", timeout: 2 });
+				ends = answer != null && answer.json != null && typeof answer.json.ends === "number" ? answer.json.ends : null;
+				closes = answer != null && answer.json != null && typeof answer.json.closes === "number" ? answer.json.closes : null;
+				callLogCount = answer != null && answer.json != null && typeof answer.json.callLogs === "number" ? answer.json.callLogs : null;
+				liveAnswerCount = answer != null && answer.json != null && typeof answer.json.liveAnswers === "number" ? answer.json.liveAnswers : null;
+			} catch (e) {
+				ends = null;
+				closes = null;
+				callLogCount = null;
+				liveAnswerCount = null;
+			}
+			if (onAnswer != null && liveAnswerCount != null && liveAnswerCount > lastLiveAnswers) {
+				const [ansJson] = await request(value, "GET", `/api/live-answers?since=${lastLiveAnswers}`);
+				if (ansJson != null && Array.isArray(ansJson.items)) {
+					lastLiveAnswers = typeof ansJson.next === "number" ? ansJson.next : liveAnswerCount;
+					for (const item of ansJson.items) {
+						try {
+							await onAnswer(item);
+						} catch (e) {
+							trace("onAnswer failed: " + String(e));
+						}
+					}
+				}
+			}
+			if (onCallEnded != null && callLogCount != null && callLogCount > lastCallLogs) {
+				const [logJson] = await request(value, "GET", `/api/call-log?since=${lastCallLogs}`);
+				if (logJson != null && Array.isArray(logJson.items)) {
+					lastCallLogs = typeof logJson.next === "number" ? logJson.next : callLogCount;
+					for (const entry of logJson.items) {
+						try {
+							await onCallEnded(entry);
+						} catch (e) {
+							trace("onCallEnded failed: " + String(e));
+						}
+					}
+				}
+			}
+			if (closes != null) {
+				if (lastCloses != null && closes > lastCloses) {
+					trace("close: closing the call tab");
+					try {
+						commands.Run("browser.close");
+					} catch (e) {
+						trace("close: failed " + String(e));
+					}
+				}
+				lastCloses = closes;
+			}
+			if (ends != null) {
+				if (last != null && ends > last) {
+					// The option may have been changed from the page itself: read it fresh before closing.
+					await request(value, "GET", "/api/settings");
+					if (callOptions.closeOnHangup !== false) {
+						trace("hangup: closing the call tab");
+						await sleep(0.8);
+						try {
+							commands.Run("browser.close");
+						} catch (e) {
+							trace("hangup: close failed " + String(e));
+						}
+					} else {
+						trace("hangup: closeOnHangup is off, the tab stays");
+					}
+				}
+				last = ends;
+			}
+			await sleep(0.8);
+		}
+	}
+
+	function takeOptions(json) {
+		if (json != null && json.options != null && typeof json.options === "object") {
+			const next = { ...DEFAULT_OPTIONS };
+			for (const name of Object.keys(DEFAULT_OPTIONS)) {
+				if (typeof json.options[name] === "boolean") {
+					next[name] = json.options[name];
+				}
+			}
+			callOptions = next;
+		}
+	}
+
+	// One request to the call server. Answers `[json, null]` or `[null, reason]`. POSTs carry the x-rune-call header the
+	// server requires. The body is never traced or logged (it may hold provider keys).
+	async function request(value, method, path, body, timeout) {
+		if (http == null || typeof http.FetchAsync !== "function") {
+			return [null, t("call.notReady")];
+		}
+		const spec = { url: `http://127.0.0.1:${value}${path}`, method, timeout: timeout != null ? timeout : 5, headers: {} };
+		if (method !== "GET") {
+			spec.headers["x-rune-call"] = "1";
+			spec.json = body != null ? body : {};
+		}
+		try {
+			const answer = await http.FetchAsync(spec);
+			if (answer != null && answer.ok !== true && path === "/api/voice-preview" && answer.json != null && typeof answer.json.reason === "string") {
+				return [null, t("call.voice.try.failed", { reason: answer.json.reason.slice(0, 60) })];
+			}
+			if (answer == null || answer.ok !== true || answer.json == null) {
+				return [null, t("call.settingsFailed", { status: answer != null ? String(answer.status) : "?" })];
+			}
+			if (path === "/api/settings") {
+				takeOptions(answer.json);
+			}
+			return [answer.json, null];
+		} catch (e) {
+			return [null, t("call.settingsFailed", { status: "error" })];
+		}
+	}
+
+	// The settings API for Rune's Settings page: each call starts the server first through the usual ensure path.
+	async function api(method, path, body, timeout) {
+		const [value, why] = await ensurePort();
+		if (value == null) {
+			return [null, textOf(why)];
+		}
+		return await request(value, method, path, body, timeout);
+	}
+
+	function getSettings() {
+		return api("GET", "/api/settings");
+	}
+
+	function saveSettings(patch) {
+		return api("POST", "/api/settings", patch);
+	}
+
+	// Answers only `{ keys: { NAME: boolean } }`: the server never sends a key value back.
+	function getKeys() {
+		return api("GET", "/api/keys");
+	}
+
+	// values: { NAME: "value" } to set, { NAME: null } to clear. The server writes call/.env and reloads in-process.
+	function saveKeys(values) {
+		return api("POST", "/api/keys", values);
+	}
+
+	// provider: "fish" | "elevenlabs". Answers `{ ok, agents: [{ id, name }], current, reason? }`: agent names and the
+	// current agent id only, never a key.
+	function getAgents(provider) {
+		return api("GET", `/api/agents?provider=${encodeURIComponent(provider)}`);
+	}
+
+	// "Try voice": the server fetches the sample and plays it on this computer (Rune plugins have no audio API).
+	// voiceId "" plays the voice the call would use by default for botId. Answers `{ ok, voiceId }` or `[null, reason]`.
+	// Fetching a sample can take a few seconds, hence the longer timeout.
+	function previewVoice(provider, voiceId, botId) {
+		return api("POST", "/api/voice-preview", { provider, voiceId: voiceId != null ? voiceId : "", botId }, 25);
+	}
+
+	function stopVoicePreview() {
+		return api("POST", "/api/voice-preview/stop", {}, 5);
+	}
+
+	function currentOptions() {
+		return { ...callOptions };
+	}
+
+	async function ensurePort() {
+		if (disposed) {
+			return [null, fail("call.notReady")];
+		}
+		if (port != null && child != null) {
+			return [port, null];
+		}
+		if (starting != null) {
+			return await starting;
+		}
+		starting = (async () => {
+			try {
+				return await start();
+			} catch (e) {
+				return [null, errorReason(e != null && e.message != null ? String(e.message) : String(e))];
+			}
+		})();
+		try {
+			return await starting;
+		} finally {
+			starting = null;
+		}
+	}
+
+	function pageUrl(value, bot) {
+		return `http://127.0.0.1:${value}/?bot=${encodeURIComponent(bot.id)}`;
+	}
+
+	// The call tab's entry point: the child (started on first use) and the page it serves for this bot. The second
+	// value is a localized reason when there is no URL, so the tab can say why and offer Retry.
+	async function ensure(bot) {
+		if (bot == null || typeof bot.id !== "string" || bot.id === "") {
+			return [null, t("call.notReady")];
+		}
+		if (!available()) {
+			return [null, t("call.notReady")];
+		}
+		const [value, why] = await ensurePort();
+		if (value == null) {
+			return [null, textOf(why)];
+		}
+		return [pageUrl(value, bot), null];
+	}
+
+	// A page already showing this bot's URL (from an earlier render or a reloaded plugin) is adopted, not duplicated.
+	// Rune's embedded browser, made ready on demand: Available() only says the build has an engine, so the engine is
+	// started with Prepare() and its state polled until it runs (or a final state). Returns null when ready, else the
+	// localized reason. Every step goes to the dev trace.
+	function engineState() {
+		try {
+			const engine = browser != null && typeof browser.Engine === "function" ? browser.Engine() : null;
+			return engine != null && typeof engine.state === "string" ? engine : { state: "unknown" };
+		} catch (e) {
+			return { state: "error", message: e != null && e.message != null ? String(e.message) : String(e) };
+		}
+	}
+
+	async function ensureEngine() {
+		if (browser == null || typeof browser.OpenAsync !== "function") {
+			trace("engine: no Browser service");
+			return t("call.browserMissing");
+		}
+		let available = null;
+		try {
+			available = typeof browser.Available === "function" ? browser.Available() : null;
+		} catch (e) {
+			available = "error";
+		}
+		let engine = engineState();
+		trace("engine: available=" + available + " state=" + engine.state);
+		if (engine.state === "ready") {
+			return null;
+		}
+		if (engine.state === "unsupported") {
+			return t("call.browserMissing");
+		}
+		try {
+			if (typeof browser.Prepare === "function") {
+				browser.Prepare(30);
+			}
+		} catch (e) {
+			trace("engine: Prepare failed " + (e != null && e.message != null ? e.message : String(e)));
+		}
+		const deadline = Date.now() + 20000;
+		while (!disposed && Date.now() < deadline) {
+			await sleep(0.25);
+			engine = engineState();
+			if (engine.state === "ready" || engine.state === "failed" || engine.state === "unsupported" || engine.state === "paused") {
+				break;
+			}
+		}
+		trace("engine: after wait state=" + engine.state + (engine.message ? " message=" + engine.message : ""));
+		if (engine.state === "ready" || engine.state === "starting" || engine.state === "unknown") {
+			return null; // "starting"/"unknown": let OpenAsync try; it waits for its tab itself
+		}
+		return t("call.engineState", { state: engine.state + (engine.message ? ": " + engine.message : "") });
+	}
+
+	// Opens the page in a tab of the bot's session (background: the keyboard stays where it is). Returns
+	// `[tab, null]` or `[null, reason]`. A nil result is retried once without a session (routed session).
+	async function openPage(bot, url, spec) {
+		const why = await ensureEngine();
+		if (why != null) {
+			return [null, why];
+		}
+		// The host only lets a third-party plugin open a page in the active session: bring the bot's chat forward.
+		if (routedSessionId != null && bot.sessionId != null) {
+			let routed = routedSessionId();
+			if (routed !== bot.sessionId && focusSession != null) {
+				let focused = false;
+				try {
+					focused = focusSession(bot.sessionId) === true;
+				} catch (e) {
+					focused = false;
+				}
+				for (let wait = 0; wait < 12 && routedSessionId() !== bot.sessionId; wait++) {
+					await sleep(0.15);
+				}
+				trace("route: was=" + routed + " bot=" + bot.sessionId + " focused=" + focused + " now=" + routedSessionId());
+			} else {
+				trace("route: already on the bot session " + routed);
+			}
+		}
+		const attempts = [
+			{ url, sessionId: bot.sessionId, ...spec },
+			{ url, ...spec },
+		];
+		let last = null;
+		for (const attempt of attempts) {
+			try {
+				const tab = await browser.OpenAsync(attempt);
+				trace("OpenAsync session=" + (attempt.sessionId != null) + " -> " + (tab == null ? "nil" : typeof tab + " id=" + (typeof tab.Id === "function" ? tab.Id() : tab.Id)));
+				if (tab != null) {
+					return [tab, null];
+				}
+				// Observed on the official host: OpenAsync answers nil although the page opens. Look the tab up by URL.
+				for (let wait = 0; wait < 12; wait++) {
+					const found = findPage(bot, url) ?? findAnyPage(url);
+					if (found != null) {
+						trace("OpenAsync nil, found tab by url after " + wait * 250 + "ms");
+						return [found, null];
+					}
+					await sleep(0.25);
+				}
+				trace("OpenAsync nil and no tab: " + describeTabs());
+			} catch (e) {
+				last = e != null && e.message != null ? String(e.message) : String(e);
+				trace("OpenAsync session=" + (attempt.sessionId != null) + " failed: " + last);
+			}
+		}
+		return [null, last != null ? t("call.openFailed", { error: last.slice(0, 120) }) : t("call.openFailed", { error: "no tab" })];
+	}
+
+	// Every open page, by URL, in any session (OpenAsync may open it in the routed session instead of the bot's).
+	function findAnyPage(url) {
+		if (browser == null || typeof browser.Tabs !== "function") {
+			return null;
+		}
+		let list = null;
+		try {
+			list = browser.Tabs();
+		} catch (e) {
+			return null;
+		}
+		const count = list != null && typeof list.length === "number" ? list.length : 0;
+		for (let index = 0; index < count; index++) {
+			const tab = list[index];
+			try {
+				if (tab != null && tab.IsOpen() !== false && String(tab.Url() ?? "") === url) {
+					return tab;
+				}
+			} catch (e) {
+				// A closing tab.
+			}
+		}
+		return null;
+	}
+
+	function describeTabs() {
+		try {
+			const list = browser != null && typeof browser.Tabs === "function" ? browser.Tabs() : null;
+			const count = list != null && typeof list.length === "number" ? list.length : -1;
+			const urls = [];
+			for (let index = 0; index < Math.min(count, 6); index++) {
+				try {
+					urls.push(String(list[index].Url()));
+				} catch (e) {
+					urls.push("?");
+				}
+			}
+			return "tabs=" + count + " typeof=" + typeof list + " " + urls.join(" | ");
+		} catch (e) {
+			return "tabs error " + (e != null && e.message != null ? e.message : String(e));
+		}
+	}
+
+	function findPage(bot, url) {
+		if (browser == null || typeof browser.Tabs !== "function") {
+			return null;
+		}
+		let list = null;
+		try {
+			list = browser.Tabs(bot.sessionId);
+		} catch (e) {
+			return null;
+		}
+		const count = list != null && typeof list.length === "number" ? list.length : 0;
+		for (let index = 0; index < count; index++) {
+			const tab = list[index];
+			if (tab == null) {
+				continue;
+			}
+			try {
+				if (tab.IsOpen() === false) {
+					continue;
+				}
+			} catch (e) {
+				continue;
+			}
+			let current = "";
+			try {
+				current = String(tab.Url() ?? "");
+			} catch (e) {
+				current = "";
+			}
+			if (current === url) {
+				return tab;
+			}
+		}
+		return null;
+	}
+
+	// The panel's inline surface: the page's tab, created the first time the tab is shown and drawn with
+	// ui.browserSurface. It opens in the background so the keyboard stays in the panel. Returns `[tab, null]`, or
+	// `[null, reason]` when the host has no browser engine or the server could not start.
+	async function attach(bot) {
+		const [url, why] = await ensure(bot);
+		if (url == null) {
+			return [null, why];
+		}
+		const known = pages.get(bot.id);
+		if (known != null) {
+			let open = true;
+			try {
+				open = known.IsOpen() !== false;
+			} catch (e) {
+				open = false;
+			}
+			if (open) {
+				return [known, null];
+			}
+			pages.delete(bot.id);
+		}
+		let tab = findPage(bot, url);
+		if (tab == null) {
+			const [opened, reason] = await openPage(bot, url, { background: true });
+			if (opened == null) {
+				return [null, reason];
+			}
+			tab = opened;
+		}
+		pages.set(bot.id, tab);
+		return [tab, null];
+	}
+
+	// Forgets and closes the page a bot's tab was showing, so Retry starts from a clean one.
+	function detach(bot) {
+		if (bot == null || typeof bot.id !== "string") {
+			return;
+		}
+		const tab = pages.get(bot.id);
+		pages.delete(bot.id);
+		if (tab == null) {
+			return;
+		}
+		try {
+			if (typeof tab.Close === "function") {
+				tab.Close();
+			}
+		} catch (e) {
+			// Already closed.
+		}
+	}
+
+	// Retry from the tab: a child that failed (or hung) has nothing worth keeping, so it is stopped and the next
+	// attach starts both again.
+	async function retry(bot) {
+		detach(bot);
+		stop();
+		return await attach(bot);
+	}
+
+	// The menu item and the command: the same page in the session's side region, or the system browser when this build
+	// has no embedded one.
+	// Opens the call page in the system browser. Returns true when it was handed over.
+	async function openExternal(bot) {
+		const [url, why] = await ensure(bot);
+		if (url == null) {
+			if (why != null) {
+				report(why);
+			}
+			return false;
+		}
+		const target = callOptions.autoDial !== false ? url + "&autocall=1" : url;
+		try {
+			if (system != null && typeof system.OpenExternal === "function") {
+				system.OpenExternal(target);
+				return true;
+			}
+		} catch (e) {
+			trace("openExternal failed: " + (e != null && e.message != null ? e.message : String(e)));
+		}
+		report(t("call.notReady"));
+		return false;
+	}
+
+	// Opens the call page in a tab of Rune's own browser pane (side region of the bot's session). Never falls back to
+	// the system browser by itself: the user asked for the call to stay inside the app. Returns true when it opened.
+	async function openCall(bot) {
+		const [url, why] = await ensure(bot);
+		if (url == null) {
+			if (why != null) {
+				report(why);
+			}
+			return false;
+		}
+		const target = callOptions.autoDial !== false ? url + "&autocall=1" : url;
+		const [tab, reason] = await openPage(bot, target, { pane: "side" });
+		if (tab == null) {
+			report(reason);
+			return false;
+		}
+		return true;
+	}
+
+	function stop() {
+		runId++;
+		starting = null;
+		port = null;
+		const handle = child;
+		child = null;
+		if (handle == null) {
+			return;
+		}
+		try {
+			if (typeof handle.Kill === "function") {
+				handle.Kill();
+			}
+		} catch (e) {
+			// The host kills it when the plugin goes away anyway.
+		}
+	}
+
+	function available() {
+		return !disposed && system != null && processService != null && http != null;
+	}
+
+	try {
+		if (ctx != null && ctx.Disposing != null && typeof ctx.Disposing.Connect === "function") {
+			ctx.Disposing.Connect(() => {
+				disposed = true;
+				stop();
+			});
+		}
+	} catch (e) {
+		// Without Disposing the host still kills the child when the plugin half goes away.
+	}
+
+	return {
+		openCall,
+		openExternal,
+		ensure,
+		attach,
+		detach,
+		retry,
+		stop,
+		available,
+		getSettings,
+		saveSettings,
+		getKeys,
+		saveKeys,
+		getAgents,
+		previewVoice,
+		stopVoicePreview,
+		options: currentOptions,
+	};
+}
+
+module.exports = { create };

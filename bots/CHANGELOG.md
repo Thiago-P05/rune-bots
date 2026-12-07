@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.7.0 - 2026-12-07
+
+### Voice calls
+
+- **Zero-tunnel Client Tools:** all four providers — **Fish Audio**, **OpenAI**, **ElevenLabs** and **Grok / xAI** —
+  run `think_with_opencode` as a Client Tool inside the page, over the call's own real-time channel. The provider asks
+  the page for the answer and the page reaches the loopback server, so a call needs only the provider key: no public
+  URL and no exposed port.
+- **Real-time voice calls (`bots/call/`):** talk with any bot over WebRTC/WebSocket via **Fish Audio**, **OpenAI**
+  (Realtime & GPT-Live), **ElevenLabs Agents**, or **Grok / xAI**.
+- **OpenCode integration:** `bots_call` tool and `think_with_opencode` (runs the real bot agent with
+  tools/skills/memory and returns a spoken summary).
+- **Per-bot call settings & autocall:** configure provider, voice, language, and instructions per bot; command palette
+  and `bots_call` support `?autocall=1` when `autoDial` is enabled; owned bot prompts document `bots_call` when voice
+  calls are available.
+- **Agent & user setup guides (EN + ES):** added [`call/AGENT_SETUP_GUIDE.md`](call/AGENT_SETUP_GUIDE.md),
+  [`call/AGENT_SETUP_GUIDE.es.md`](call/AGENT_SETUP_GUIDE.es.md), and [`call/GUIDE.md`](call/GUIDE.md) so OpenCode
+  agents and users can configure providers, `.env` keys, and troubleshoot voice calls.
+
+### Knowledge, skills, templates & panel rework
+
+- **Per-bot knowledge & bot-only skills:** attach knowledge documents to a bot and toggle skills scoped only to that
+  bot.
+- **Shareable templates:** export and import `.bot.json` bot templates.
+- **Panel & settings rework:** reorganized bot settings into tabs and migrated legacy routines.
+- **Cleanup:** removed 54 unused locale keys, genericized `call/bots.json`, and pinned `@elevenlabs/client@0`.
+- Only the JavaScript tree was checked in the app.
+
 ## 0.6.2 - 2026-12-05
 
 ### Avatars survive the host's image cap

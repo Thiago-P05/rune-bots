@@ -245,7 +245,7 @@ F.memoryDir = function memoryDir(_process, agentId) {
 
 // Writes MEMORY.md for every bot, and the agent file for bots the plugin owns.
 // Returns the error text, or undefined when everything was written.
-F.write = async function write(process, bot, main) {
+F.write = async function write(process, bot, main, options) {
   if (!validAgentId(bot.agentId)) {
     return "invalid agent id";
   }
@@ -264,7 +264,7 @@ F.write = async function write(process, bot, main) {
     return err;
   }
   if (bot.owned === true) {
-    const text = Model.agentMarkdown(bot, F.memoryDir(process, bot.agentId), main);
+    const text = Model.agentMarkdown(bot, F.memoryDir(process, bot.agentId), main, options);
     if (Utf8.byteLength(text) > 512000) {
       return "agent prompt is too large";
     }
@@ -289,6 +289,336 @@ F.remove = async function remove(process, agentId) {
   }
   const [err] = await run(process, isWindows ? REMOVE : POSIX_REMOVE, env);
   return err;
+};
+
+// --- Knowledge documents, bot-owned skills, and shareable templates ---
+
+function validSkillId(id) {
+  return typeof id === "string" && id.length >= 1 && id.length <= 64 && /^[a-z0-9][a-z0-9-]*$/.test(id);
+}
+
+const WIN_PICK_FILES = "$ErrorActionPreference = 'Stop'; "
+  + "Add-Type -AssemblyName System.Windows.Forms; "
+  + "$d = New-Object System.Windows.Forms.OpenFileDialog; "
+  + "$d.Title = $env:PICK_TITLE; "
+  + "$d.Filter = $env:PICK_FILTER; "
+  + "$d.Multiselect = ($env:PICK_MULTI -eq '1'); "
+  + "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
+  + "[Console]::Out.Write(($d.FileNames | ConvertTo-Json -Compress)) }";
+
+const WIN_SAVE_FILE = "$ErrorActionPreference = 'Stop'; "
+  + "Add-Type -AssemblyName System.Windows.Forms; "
+  + "$d = New-Object System.Windows.Forms.SaveFileDialog; "
+  + "$d.Title = $env:PICK_TITLE; "
+  + "$d.Filter = $env:PICK_FILTER; "
+  + "$d.FileName = $env:PICK_DEFAULT; "
+  + "if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { "
+  + "[Console]::Out.Write($d.FileName) }";
+
+const WIN_WRITE_KNOWLEDGE = "$ErrorActionPreference = 'Stop'; "
+  + "$c = Join-Path $env:USERPROFILE '.config\\opencode'; "
+  + "$bots = Join-Path $c 'bots'; "
+  + CHECK
+  + "$dir = Check $bots (Join-Path $bots $env:BOT_ID); "
+  + "$k = Check $bots (Join-Path $dir 'knowledge'); "
+  + "New-Item -ItemType Directory -Force -Path $k | Out-Null; "
+  + "$pack = [Console]::In.ReadToEnd(); "
+  + "foreach ($line in ($pack -split \"`n\")) { "
+  + "$f = $line -split \"`t\", 2; "
+  + "if ($f.Count -eq 2 -and $f[0] -ne '') { "
+  + "$dest = Check $k (Join-Path $k $f[0]); "
+  + "[IO.File]::WriteAllBytes($dest, [Convert]::FromBase64String($f[1])) } }";
+
+const POSIX_WRITE_KNOWLEDGE = POSIX_GUARD
+  + "k=$bots/$id/knowledge; tab=$(printf '\\t'); "
+  + "mkdir -p \"$k\"; "
+  + "while IFS=\"$tab\" read -r name data || [ -n \"$name\" ]; do "
+  + "case \"$name\" in ''|.*|*/*|*[!A-Za-z0-9_.-]*) echo 'invalid file' >&2; exit 1 ;; esac; "
+  + "printf '%s' \"$data\" | base64 -d > \"$k/$name\"; "
+  + "done";
+
+const WIN_REMOVE_KNOWLEDGE = "$ErrorActionPreference = 'Stop'; "
+  + "$c = Join-Path $env:USERPROFILE '.config\\opencode'; "
+  + "$bots = Join-Path $c 'bots'; "
+  + CHECK
+  + "$dir = Check $bots (Join-Path $bots $env:BOT_ID); "
+  + "$k = Check $bots (Join-Path $dir 'knowledge'); "
+  + "$target = Check $k (Join-Path $k $env:DOC_NAME); "
+  + "Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue; "
+  + "$idx = Check $k (Join-Path $k 'index.md'); "
+  + "$b64 = [Console]::In.ReadToEnd(); "
+  + "if ($b64 -ne '') { [IO.File]::WriteAllBytes($idx, [Convert]::FromBase64String($b64)) }";
+
+const POSIX_REMOVE_KNOWLEDGE = POSIX_GUARD
+  + "k=$bots/$id/knowledge; "
+  + "case \"$DOC_NAME\" in ''|.*|*/*|*[!A-Za-z0-9_.-]*) echo 'invalid file' >&2; exit 1 ;; esac; "
+  + "rm -f \"$k/$DOC_NAME\"; "
+  + "IFS= read -r b64 || [ -n \"$b64\" ]; "
+  + "if [ -n \"$b64\" ]; then mkdir -p \"$k\"; printf '%s' \"$b64\" | base64 -d > \"$k/index.md\"; fi";
+
+const WIN_READ_KNOWLEDGE = "$ErrorActionPreference = 'Stop'; "
+  + "$c = Join-Path $env:USERPROFILE '.config\\opencode'; "
+  + "$bots = Join-Path $c 'bots'; "
+  + CHECK
+  + "$dir = Check $bots (Join-Path $bots $env:BOT_ID); "
+  + "$k = Check $bots (Join-Path $dir 'knowledge'); "
+  + "$out = @(); "
+  + "if (Test-Path -LiteralPath $k) { "
+  + "Get-ChildItem -LiteralPath $k -File | Where-Object { $_.Name -ne 'index.md' -and $_.Length -le 524288 } | Sort-Object Name | ForEach-Object { "
+  + "$out += @{ name = $_.Name; size = [int]$_.Length; content = [IO.File]::ReadAllText($_.FullName, [Text.UTF8Encoding]::new($false)) } } }; "
+  + "[Console]::Out.Write(($out | ConvertTo-Json -Compress))";
+
+const WIN_IMPORT_FILES = "$ErrorActionPreference = 'Stop'; "
+  + "$c = Join-Path $env:USERPROFILE '.config\\opencode'; "
+  + "$bots = Join-Path $c 'bots'; "
+  + CHECK
+  + "$dir = Check $bots (Join-Path $bots $env:BOT_ID); "
+  + "$k = Check $bots (Join-Path $dir 'knowledge'); "
+  + "New-Item -ItemType Directory -Force -Path $k | Out-Null; "
+  + "$items = [Console]::In.ReadToEnd() | ConvertFrom-Json; "
+  + "$out = @(); "
+  + "foreach ($it in @($items)) { "
+  + "$src = [string]$it.src; $name = [string]$it.name; "
+  + "if (-not (Test-Path -LiteralPath $src)) { continue }; "
+  + "$fi = Get-Item -LiteralPath $src; "
+  + "if ($fi.Length -gt 524288) { throw ('file too large (max 512 KB): ' + $fi.Name) }; "
+  + "$text = [IO.File]::ReadAllText($src, [Text.UTF8Encoding]::new($false)); "
+  + "$dest = Check $k (Join-Path $k $name); "
+  + "[IO.File]::WriteAllText($dest, $text, [Text.UTF8Encoding]::new($false)); "
+  + "$out += @{ name = $name; size = [int]$fi.Length; content = $text } }; "
+  + "[Console]::Out.Write(($out | ConvertTo-Json -Compress))";
+
+const WIN_WRITE_SKILL = "$ErrorActionPreference = 'Stop'; "
+  + "$c = Join-Path $env:USERPROFILE '.config\\opencode'; "
+  + "$skills = Join-Path $c 'skills'; "
+  + CHECK
+  + "$dir = Check $skills (Join-Path $skills $env:SKILL_ID); "
+  + "New-Item -ItemType Directory -Force -Path $dir | Out-Null; "
+  + "$file = Check $dir (Join-Path $dir 'SKILL.md'); "
+  + "$b64 = [Console]::In.ReadToEnd(); "
+  + "[IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($b64))";
+
+const POSIX_WRITE_SKILL = "set -eu; "
+  + "case \"$SKILL_ID\" in ''|.*|*/*|*[!a-z0-9-]*) echo 'invalid skill id' >&2; exit 1 ;; esac; "
+  + "dir=$CONFIG_DIR/skills/$SKILL_ID; mkdir -p \"$dir\"; "
+  + "IFS= read -r b64 || [ -n \"$b64\" ]; "
+  + "printf '%s' \"$b64\" | base64 -d > \"$dir/SKILL.md\"";
+
+const WIN_REMOVE_SKILL = "$ErrorActionPreference = 'Stop'; "
+  + "$c = Join-Path $env:USERPROFILE '.config\\opencode'; "
+  + "$skills = Join-Path $c 'skills'; "
+  + CHECK
+  + "$dir = Check $skills (Join-Path $skills $env:SKILL_ID); "
+  + "if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }";
+
+const POSIX_REMOVE_SKILL = "set -eu; "
+  + "case \"$SKILL_ID\" in ''|.*|*/*|*[!a-z0-9-]*) echo 'invalid skill id' >&2; exit 1 ;; esac; "
+  + "rm -rf \"$CONFIG_DIR/skills/$SKILL_ID\"";
+
+const WIN_WRITE_FILE = "$ErrorActionPreference = 'Stop'; "
+  + "$b64 = [Console]::In.ReadToEnd(); "
+  + "[IO.File]::WriteAllBytes($env:TARGET_FILE, [Convert]::FromBase64String($b64))";
+
+const WIN_READ_FILE = "$ErrorActionPreference = 'Stop'; "
+  + "$fi = Get-Item -LiteralPath $env:TARGET_FILE; "
+  + "if ($fi.Length -gt 2097152) { throw 'template file too large (max 2 MB)' }; "
+  + "[Console]::Out.Write([IO.File]::ReadAllText($env:TARGET_FILE, [Text.UTF8Encoding]::new($false)))";
+
+async function baseEnv(process, extra) {
+  await F.home(process);
+  const isWindows = (await F.platform(process)) === "windows";
+  const env = Object.assign({}, extra);
+  if (!isWindows) {
+    await F.configDir(process);
+    if (configRoot == null || configRoot === "") {
+      return [undefined, isWindows, "no config folder"];
+    }
+    env.CONFIG_DIR = configRoot;
+  }
+  return [env, isWindows, undefined];
+}
+
+F.pickFiles = async function pickFiles(process, opts) {
+  const isWindows = (await F.platform(process)) === "windows";
+  if (!isWindows) {
+    return [[], "File picker is currently supported on Windows; paste a note or template instead."];
+  }
+  const title = (opts && opts.title) || "Select files";
+  const filter = (opts && opts.filter) || "Documents (*.md;*.txt;*.json;*.yaml;*.yml;*.csv;*.toml)|*.md;*.txt;*.json;*.yaml;*.yml;*.csv;*.toml|All files (*.*)|*.*";
+  const multi = opts && opts.multi === false ? "0" : "1";
+  const [err, text] = await run(process, WIN_PICK_FILES, { PICK_TITLE: title, PICK_FILTER: filter, PICK_MULTI: multi });
+  if (err != null) {
+    return [[], err];
+  }
+  if (!text || text.trim() === "") {
+    return [[], undefined];
+  }
+  try {
+    const parsed = JSON.parse(text);
+    const list = Array.isArray(parsed) ? parsed : typeof parsed === "string" ? [parsed] : [];
+    return [list, undefined];
+  } catch (e) {
+    return [[], "Could not parse selected files"];
+  }
+};
+
+F.pickSaveFile = async function pickSaveFile(process, defaultName, title) {
+  const isWindows = (await F.platform(process)) === "windows";
+  if (!isWindows) {
+    return ["", "Save dialog is currently supported on Windows."];
+  }
+  const [err, text] = await run(process, WIN_SAVE_FILE, {
+    PICK_TITLE: title || "Export bot template",
+    PICK_FILTER: "Rune Bot Template (*.bot.json)|*.bot.json|JSON (*.json)|*.json",
+    PICK_DEFAULT: defaultName || "bot.bot.json",
+  });
+  if (err != null) {
+    return ["", err];
+  }
+  return [Model.trim(text), undefined];
+};
+
+F.writeKnowledgeDocs = async function writeKnowledgeDocs(process, agentId, docsToWrite, allDocs) {
+  if (!validAgentId(agentId)) {
+    return "invalid agent id";
+  }
+  const [env, isWindows, envErr] = await baseEnv(process, { BOT_ID: agentId });
+  if (envErr != null) {
+    return envErr;
+  }
+  const lines = [];
+  for (const d of docsToWrite ?? []) {
+    const fname = Model.knowledgeFileName(d.name);
+    if (fname !== "" && typeof d.content === "string") {
+      lines.push(fname + "\t" + Model.base64(d.content));
+    }
+  }
+  lines.push("index.md\t" + Model.base64(Model.knowledgeIndex(allDocs ?? [])));
+  const [err] = await runStdin(process, isWindows ? WIN_WRITE_KNOWLEDGE : POSIX_WRITE_KNOWLEDGE, env, lines.join("\n"));
+  return err;
+};
+
+F.importKnowledgeFiles = async function importKnowledgeFiles(process, agentId, filePaths) {
+  if (!validAgentId(agentId)) {
+    return [[], "invalid agent id"];
+  }
+  const isWindows = (await F.platform(process)) === "windows";
+  if (!isWindows) {
+    return [[], "File import requires Windows"];
+  }
+  const pairs = [];
+  for (const p of filePaths ?? []) {
+    const fname = Model.knowledgeFileName(p);
+    if (fname !== "") {
+      pairs.push({ src: p, name: fname });
+    }
+  }
+  if (pairs.length === 0) {
+    return [[], undefined];
+  }
+  const [err, text] = await runStdin(process, WIN_IMPORT_FILES, { BOT_ID: agentId }, JSON.stringify(pairs));
+  if (err != null) {
+    return [[], err];
+  }
+  try {
+    const raw = JSON.parse(text || "[]");
+    const list = Array.isArray(raw) ? raw : raw != null ? [raw] : [];
+    const now = Date.now();
+    return [list.map((d) => ({
+      name: d.name,
+      size: typeof d.size === "number" ? d.size : 0,
+      summary: Model.knowledgeSummary(d.content),
+      addedAt: now,
+    })), undefined];
+  } catch (e) {
+    return [[], "Failed to read imported files"];
+  }
+};
+
+F.removeKnowledgeDoc = async function removeKnowledgeDoc(process, agentId, docName, remainingDocs) {
+  if (!validAgentId(agentId)) {
+    return "invalid agent id";
+  }
+  const fname = Model.knowledgeFileName(docName);
+  if (fname === "") {
+    return "invalid document name";
+  }
+  const [env, isWindows, envErr] = await baseEnv(process, { BOT_ID: agentId, DOC_NAME: fname });
+  if (envErr != null) {
+    return envErr;
+  }
+  const idx = Model.base64(Model.knowledgeIndex(remainingDocs ?? []));
+  const [err] = await runStdin(process, isWindows ? WIN_REMOVE_KNOWLEDGE : POSIX_REMOVE_KNOWLEDGE, env, idx);
+  return err;
+};
+
+F.readKnowledgePack = async function readKnowledgePack(process, agentId) {
+  if (!validAgentId(agentId)) {
+    return [[], "invalid agent id"];
+  }
+  const isWindows = (await F.platform(process)) === "windows";
+  if (!isWindows) {
+    return [[], undefined];
+  }
+  const [err, text] = await run(process, WIN_READ_KNOWLEDGE, { BOT_ID: agentId });
+  if (err != null || !text || text.trim() === "") {
+    return [[], err];
+  }
+  try {
+    const raw = JSON.parse(text);
+    const list = Array.isArray(raw) ? raw : raw != null ? [raw] : [];
+    return [list, undefined];
+  } catch (e) {
+    return [[], "Could not read knowledge files"];
+  }
+};
+
+F.writeBotSkill = async function writeBotSkill(process, skillId, content) {
+  if (!validSkillId(skillId)) {
+    return "invalid skill id";
+  }
+  const [env, isWindows, envErr] = await baseEnv(process, { SKILL_ID: skillId });
+  if (envErr != null) {
+    return envErr;
+  }
+  const [err] = await runStdin(process, isWindows ? WIN_WRITE_SKILL : POSIX_WRITE_SKILL, env, Model.base64(content));
+  return err;
+};
+
+F.removeBotSkill = async function removeBotSkill(process, skillId) {
+  if (!validSkillId(skillId)) {
+    return "invalid skill id";
+  }
+  const [env, isWindows, envErr] = await baseEnv(process, { SKILL_ID: skillId });
+  if (envErr != null) {
+    return envErr;
+  }
+  const [err] = await run(process, isWindows ? WIN_REMOVE_SKILL : POSIX_REMOVE_SKILL, env);
+  return err;
+};
+
+F.writeTextFile = async function writeTextFile(process, filePath, content) {
+  if (typeof filePath !== "string" || filePath.trim() === "") {
+    return "invalid file path";
+  }
+  const isWindows = (await F.platform(process)) === "windows";
+  if (!isWindows) {
+    return "File export requires Windows";
+  }
+  const [err] = await runStdin(process, WIN_WRITE_FILE, { TARGET_FILE: filePath }, Model.base64(content));
+  return err;
+};
+
+F.readTextFile = async function readTextFile(process, filePath) {
+  if (typeof filePath !== "string" || filePath.trim() === "") {
+    return ["", "invalid file path"];
+  }
+  const isWindows = (await F.platform(process)) === "windows";
+  if (!isWindows) {
+    return ["", "File import requires Windows"];
+  }
+  const [err, text] = await run(process, WIN_READ_FILE, { TARGET_FILE: filePath });
+  return [text ?? "", err];
 };
 
 module.exports = F;

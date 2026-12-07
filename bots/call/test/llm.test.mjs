@@ -1,0 +1,20 @@
+// node test/llm.test.mjs (fake generator, no OpenCode needed)
+import http from 'node:http'; import assert from 'node:assert/strict';
+import { createLlm, buildPrompt, FALLBACK } from '../lib/llm.mjs';
+const TOKEN = 'y'.repeat(24); const calls = [];
+const generate = async (model, prompt, signal) => { calls.push({ model, prompt }); if (prompt.includes('LENTO')) await new Promise((r, j) => signal.addEventListener('abort', () => j(new Error('aborted')))); return 'Hola, claro. ¿Qué necesitas?'; };
+const llm = createLlm({ generate, token: TOKEN, models: ['opencode/a', 'opencode/b'], defaultModel: 'opencode/a', timeoutMs: 300 });
+const srv = http.createServer(llm.handler); await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+const post = (body, tok = TOKEN) => fetch(`http://127.0.0.1:${srv.address().port}/v1/chat/completions`, { method: 'POST', headers: { authorization: 'Bearer ' + tok }, body: JSON.stringify(body) });
+const parse = async (r) => (await r.text()).split('\n\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6));
+assert.equal((await post({}, 'bad')).status, 401);
+const msgs = [{ role: 'system', content: 'Eres Nyx.' }, { role: 'assistant', content: 'Hola' }, { role: 'user', content: 'dime algo' }];
+const out = await parse(await post({ model: 'x', stream: true, messages: msgs, fishaudio_extra_body: { model: 'opencode/b' } }));
+assert.equal(out.at(-1), '[DONE]'); assert.equal(calls[0].model, 'opencode/b', 'extra_body model used');
+const text = out.slice(0, -1).map((s) => JSON.parse(s).choices[0]?.delta?.content ?? '').join('');
+assert.equal(text, 'Hola, claro. ¿Qué necesitas?'); assert.ok(out.some((s) => s.includes('"finish_reason":"stop"')));
+await post({ messages: msgs, fishaudio_extra_body: { model: 'evil/model' } }); assert.equal(calls[1].model, 'opencode/a', 'model allowlist');
+const slow = await parse(await post({ messages: [{ role: 'user', content: 'LENTO' }] }));
+assert.ok(slow.join('').includes('tardó demasiado'), 'timeout fallback'); assert.ok(FALLBACK.length > 5);
+const p = buildPrompt(msgs); assert.ok(p.includes('Eres Nyx.') && p.includes('Usuario: dime algo') && p.includes('Asistente: Hola'));
+console.log('OK llm'); srv.close();

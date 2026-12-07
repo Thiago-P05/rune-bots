@@ -80,6 +80,11 @@ function editorsFor(bot) {
     routinePrompt: make(""),
     routineTime: make("09:00"),
     routineValue: make(""),
+    noteName: make(""),
+    noteBody: make(""),
+    skillName: make(""),
+    skillDesc: make(""),
+    skillBody: make(""),
   };
   editors.set(bot.id, set);
   return set;
@@ -343,7 +348,7 @@ function header(view, bot) {
         MUTED,
       ),
     ]),
-    chatButton(view, bot),
+    deps.call ? callButton(view, bot) : chatButton(view, bot),
   ]);
 }
 
@@ -519,7 +524,10 @@ function behavior(view, bot, ed) {
   return ui.settingsList({ title: deps.t("config.behavior") }, rows);
 }
 
-function skillsSection(view, bot) {
+let showNewNote = false;
+let showNewSkill = false;
+
+function skillsSection(view, bot, ed) {
   const mode = bot.skillsMode ?? "all";
   const rows = [
     ui.settingsRow(
@@ -534,6 +542,86 @@ function skillsSection(view, bot) {
       }),
     ),
   ];
+  // Bot-only skills: unique procedures owned by this bot and bundled with shareable templates.
+  const ownSkills = Array.isArray(bot.ownSkills) ? bot.ownSkills : [];
+  const ownItems = [];
+  for (const s of ownSkills) {
+    if (!s || typeof s.id !== "string") {
+      continue;
+    }
+    ownItems.push(
+      ui.row({ key: "own-" + s.id, w: "full", gap: 8, align: "center", py: 2 }, [
+        ui.col({ grow: 1, minW: 0, gap: 2 }, [
+          ui.text(String(s.name ?? s.id), { size: 12, weight: "medium", color: "text-base", wrap: true }),
+          ui.text(Model.preview(s.description ?? "", 120), MUTED),
+        ]),
+        ui.iconButton({
+          key: "del-" + s.id,
+          icon: "trash",
+          variant: "ghost",
+          label: deps.t("skills.own.delete"),
+          help: deps.t("skills.own.delete"),
+          onPress: () => {
+            if (typeof deps.removeBotSkill === "function") {
+              deps.removeBotSkill(bot.id, s.id);
+            }
+          },
+        }),
+      ]),
+    );
+  }
+  if (ownItems.length === 0) {
+    ownItems.push(ui.text(deps.t("skills.own.empty"), NOTE));
+  }
+  const ownControls = [
+    ...ownItems,
+    ui.row({ key: "ownActions", gap: 6, justify: "end" }, [
+      ui.button({
+        text: deps.t("skills.own.add"),
+        icon: "plus",
+        variant: showNewSkill ? "neutral" : "ghost",
+        size: "small",
+        onPress: () => {
+          showNewSkill = !showNewSkill;
+          deps.changed.Fire();
+        },
+      }),
+    ]),
+  ];
+  if (showNewSkill && ed != null) {
+    ownControls.push(
+      ui.col({ key: "newSkillForm", gap: 6, w: "full" }, [
+        ui.field({ key: "skillName", editor: ed.skillName, w: "full", placeholder: deps.t("skills.own.name") }),
+        ui.field({ key: "skillDesc", editor: ed.skillDesc, w: "full", placeholder: deps.t("skills.own.desc") }),
+        multilineField(view, "skillBody", ed.skillBody, 90, deps.t("skills.own.body")),
+        ui.row({ key: "skillSaveRow", gap: 6, justify: "end" }, [
+          ui.button({
+            text: deps.t("skills.own.save"),
+            variant: "primary",
+            size: "small",
+            onPress: async () => {
+              if (typeof deps.createBotSkill === "function") {
+                const ok = await deps.createBotSkill(bot.id, {
+                  name: ed.skillName.Text(),
+                  description: ed.skillDesc.Text(),
+                  body: ed.skillBody.Text(),
+                });
+                if (ok) {
+                  ed.skillName.SetText("");
+                  ed.skillDesc.SetText("");
+                  ed.skillBody.SetText("");
+                  showNewSkill = false;
+                  skillsVersion += 1;
+                  deps.changed.Fire();
+                }
+              }
+            },
+          }),
+        ]),
+      ]),
+    );
+  }
+  rows.push(...wide("ownSkills", deps.t("skills.own.title"), deps.t("skills.own.description"), ui.col({ gap: 6, w: "full" }, ownControls)));
   if (mode === "selected") {
     const chosen = new Set(bot.skills ?? []);
     const [list, err] = Chat.skills(deps, skillsVersion);
@@ -569,6 +657,112 @@ function skillsSection(view, bot) {
     rows.push(...wide("skillList", deps.t("skills.list"), deps.t("skills.list.description"), ui.col({ gap: 8, w: "full" }, items)));
   }
   return ui.settingsList({ title: deps.t("skills.title") }, rows);
+}
+
+function knowledgeSection(view, bot, ed) {
+  const docs = Array.isArray(bot.knowledge) ? bot.knowledge : [];
+  const items = [];
+  for (const doc of docs) {
+    if (!doc || typeof doc.name !== "string") {
+      continue;
+    }
+    const kb = typeof doc.size === "number" && doc.size > 0 ? Math.max(1, Math.round(doc.size / 1024)) + " KB" : "";
+    const detail = [kb, doc.summary ?? ""].filter((s) => s !== "").join(" · ");
+    items.push(
+      ui.row({ key: "doc-" + doc.name, w: "full", gap: 8, align: "center", py: 2 }, [
+        ui.col({ grow: 1, minW: 0, gap: 2 }, [
+          ui.text(doc.name, { size: 12, weight: "medium", color: "text-base", wrap: true }),
+          detail !== "" ? ui.text(detail, MUTED) : ui.text("", MUTED),
+        ]),
+        ui.iconButton({
+          key: "del-" + doc.name,
+          icon: "trash",
+          variant: "ghost",
+          label: deps.t("knowledge.delete"),
+          help: deps.t("knowledge.delete"),
+          onPress: () => {
+            if (typeof deps.removeKnowledge === "function") {
+              deps.removeKnowledge(bot.id, doc.name);
+            }
+          },
+        }),
+      ]),
+    );
+  }
+  if (items.length === 0) {
+    items.push(ui.text(deps.t("knowledge.empty"), NOTE));
+  }
+  const controls = [
+    ui.row({ key: "kActions", gap: 6 }, [
+      ui.button({
+        text: deps.t("knowledge.upload"),
+        icon: "plus",
+        variant: "primary",
+        size: "small",
+        onPress: () => {
+          if (typeof deps.uploadKnowledge === "function") {
+            deps.uploadKnowledge(bot.id);
+          }
+        },
+      }),
+      ui.button({
+        text: deps.t("knowledge.newNote"),
+        variant: showNewNote ? "neutral" : "ghost",
+        size: "small",
+        onPress: () => {
+          showNewNote = !showNewNote;
+          deps.changed.Fire();
+        },
+      }),
+    ]),
+    ...items,
+  ];
+  if (showNewNote && ed != null) {
+    controls.push(
+      ui.col({ key: "newNoteForm", gap: 6, w: "full" }, [
+        ui.field({ key: "noteName", editor: ed.noteName, w: "full", placeholder: deps.t("knowledge.noteName") }),
+        multilineField(view, "noteBody", ed.noteBody, 90, deps.t("knowledge.noteBody")),
+        ui.row({ key: "noteSaveRow", gap: 6, justify: "end" }, [
+          ui.button({
+            text: deps.t("knowledge.saveNote"),
+            variant: "primary",
+            size: "small",
+            onPress: async () => {
+              if (typeof deps.addKnowledgeNote === "function") {
+                const ok = await deps.addKnowledgeNote(bot.id, ed.noteName.Text(), ed.noteBody.Text());
+                if (ok) {
+                  ed.noteName.SetText("");
+                  ed.noteBody.SetText("");
+                  showNewNote = false;
+                  deps.changed.Fire();
+                }
+              }
+            },
+          }),
+        ]),
+      ]),
+    );
+  }
+  return ui.settingsList({ title: deps.t("knowledge.title") }, [
+    ...wide("knowledgeDocs", deps.t("knowledge.title"), deps.t("knowledge.description"), ui.col({ gap: 8, w: "full" }, controls)),
+  ]);
+}
+
+function templateSection(bot) {
+  return ui.settingsList({ title: deps.t("template.title") }, [
+    ui.settingsRow(
+      { id: "exportTemplate", title: deps.t("template.export"), description: deps.t("template.description") },
+      ui.button({
+        text: deps.t("template.export"),
+        variant: "neutral",
+        onPress: () => {
+          if (typeof deps.exportTemplate === "function") {
+            deps.exportTemplate(bot.id);
+          }
+        },
+      }),
+    ),
+  ]);
 }
 
 function memorySection(view, bot, ed) {
@@ -1189,6 +1383,95 @@ function teamSection(view, bot) {
   return [settings, ui.settingsList({ title: deps.t("team.activity") }, rows)];
 }
 
+// The green phone beside the bot's name, shown only when the optional call module loaded (it replaces Open chat).
+// Rune refuses a third-party plugin's Browser.OpenAsync while the session's native browser is attached
+// (host surfaces/browser/rpc/suppression.rs), so the press asks the bot (deps.askCall, init.js): its bots_call tool
+// starts the call server and the bot opens the phone page with its own browser tool, in this session's side pane
+// inside Rune, and the page dials as soon as it loads (?autocall=1).
+// The green phone (icons/call-green.svg) as a data URL for the markdown link image.
+const CALL_ICON = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSI2NCIgaGVpZ2h0PSI2NCIgdmlld0JveD0iMCAwIDY0IDY0Ij48Y2lyY2xlIGN4PSIzMiIgY3k9IjMyIiByPSIzMSIgZmlsbD0iIzIyQzU1RSIvPjxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik0yNS42IDE3LjVjLS45LTEuNC0yLjctMS45LTQuMi0xLjFsLTMuMSAxLjdjLTEuNi45LTIuNiAyLjctMi40IDQuNi42IDYuMyAzLjUgMTIuMyA4LjEgMTYuOSA0LjYgNC42IDEwLjYgNy41IDE2LjkgOC4xIDEuOS4yIDMuNy0uOCA0LjYtMi40bDEuNy0zLjFjLjgtMS41LjMtMy4zLTEuMS00LjJsLTQuOS0zLjFjLTEuMy0uOC0zLS42LTQuMS41bC0xLjYgMS42Yy0zLjYtMS44LTYuNS00LjctOC4zLTguM2wxLjYtMS42YzEuMS0xLjEgMS4zLTIuOC41LTQuMXoiLz48L3N2Zz4=";
+
+// The call URL per bot: the call server starts once in the background, so the green phone can be a plain link.
+// Failed attempts retry after a short cooldown instead of leaving the pill permanently disabled.
+const callUrls = new Map();
+const CALL_RETRY_MS = 5000;
+function callUrlFor(bot) {
+  const state = callUrls.get(bot.id);
+  const now = Date.now();
+  if (state != null) {
+    if (state.url != null || state.pending || (state.failedAt != null && now - state.failedAt < CALL_RETRY_MS)) {
+      return state.url;
+    }
+  }
+  callUrls.set(bot.id, { url: null, pending: true, failedAt: null });
+  setTimeout(async () => {
+    let resolved = null;
+    try {
+      const [url] = await deps.call.ensure(bot);
+      resolved = url ?? null;
+    } catch (e) {
+      resolved = null;
+    }
+    callUrls.set(bot.id, { url: resolved, pending: false, failedAt: resolved == null ? Date.now() : null });
+    deps.changed.Fire();
+  }, 0);
+  return null;
+}
+
+// The pill: "Call" then the green circle; the whole pill is the link.
+// Memoized so the header's animation frames never re-parse the hidden markdown link.
+const CALL_W = 100;
+const CALL_H = 36;
+
+function callButton(view, bot) {
+  const url = callUrlFor(bot);
+  const opts = typeof deps.call.options === "function" ? deps.call.options() : null;
+  const dial = opts == null || opts.autoDial !== false ? "&autocall=1" : "";
+  const label = deps.t("call.start", { name: bot.name });
+  const memoVersion = (url ?? "") + "|" + dial + "|" + label;
+  return view.Memo("call-btn:" + bot.id, memoVersion, () => {
+    const children = [
+      ui.row({ key: "call-face", pin: { left: 0, top: 0 }, w: CALL_W, h: CALL_H, pl: 14, pr: 2, gap: 8, align: "center", justify: "end" }, [
+        ui.text(deps.t("call.button"), { size: 13, weight: "semibold", color: "text-strong" }),
+        ui.image({ key: "call-img", src: CALL_ICON, w: 32, h: 32, label }),
+      ]),
+    ];
+    if (url != null) {
+      // An invisible link (braille blanks are not whitespace, so the link survives) laid over the pill: a link the
+      // user clicks is opened by Rune itself in this session's browser pane ("Open links in OpenCode").
+      // Rune skips hit-testing when opacity <= 0.01 (crates/rune/src/node.rs), so 0.015 keeps clicks working while
+      // making the hover underline and globe icon visually imperceptible (~3/255 alpha).
+      children.push(
+        ui.box({ key: "call-hit", pin: { left: -36, top: 0 }, w: CALL_W + 36, h: CALL_H, opacity: 0.015, cursor: "pointer" }, [
+          ui.markdown({
+            key: "call-link",
+            source: "[" + "⠀".repeat(24) + "](" + url + dial + ")",
+            size: 64,
+            lineHeight: 80,
+            selectable: false,
+            cursor: "pointer",
+            label,
+            help: label,
+          }),
+        ]),
+      );
+    }
+    return ui.box({
+      key: "call",
+      w: CALL_W,
+      h: CALL_H,
+      radius: 18,
+      bg: "surface-2",
+      border: "border-weak",
+      clip: true,
+      hover: "surface-hover",
+      cursor: url != null ? "pointer" : "default",
+      opacity: url != null ? 1 : 0.5,
+      help: label,
+    }, children);
+  });
+}
+
 function conversation(view, bot) {
   // Read once, in render, so the row and the host's own session stay in step (Sessions.Get registers the dependency).
   const session = bot.sessionId != null ? deps.sessions.Get(bot.sessionId) : undefined;
@@ -1334,13 +1617,18 @@ function legacyNotice(view, bot) {
 
 // The panel's pages, as Rakazo's bot panel views (settings, routines) and OpenBot's agent settings tabs.
 const TABS = ["profile", "behavior", "memory", "routines", "team", "chat"];
+
+// The call tab is last and only listed when init.js passed the optional call module (call/ loaded and answered).
+function tabsFor() {
+  return TABS;
+}
 let currentTab = "profile";
 
 function render(view, bot, props) {
   deps.animVersion();
   const ed = editorsFor(bot);
   const tabs = [];
-  for (const id of TABS) {
+  for (const id of tabsFor()) {
     tabs.push(
       ui.button({
         key: id,
@@ -1360,12 +1648,16 @@ function render(view, bot, props) {
   }
   if (currentTab === "profile") {
     sections.push(profile(view, bot, ed));
+    if (bot.owned === true) {
+      sections.push(templateSection(bot));
+    }
   } else if (currentTab === "behavior") {
     if (bot.owned === true) {
       sections.push(behavior(view, bot, ed));
-      sections.push(skillsSection(view, bot));
+      sections.push(skillsSection(view, bot, ed));
     }
   } else if (currentTab === "memory") {
+    sections.push(knowledgeSection(view, bot, ed));
     sections.push(memorySection(view, bot, ed));
   } else if (currentTab === "routines") {
     sections.push(routinesSection(view, bot, props, ed));
@@ -1375,11 +1667,12 @@ function render(view, bot, props) {
     sections.push(conversation(view, bot));
     sections.push(openWorkSection(view, bot, ed));
   }
+  const body = ui.col({ grow: 1, scrollY: true, px: 16, py: 14, gap: 14 }, sections);
   return ui.col(ROOT, [
     header(view, bot),
     ui.row({ w: "full", px: 12, pb: 8, gap: 4, wrap: true }, tabs),
     ui.divider(),
-    ui.col({ grow: 1, scrollY: true, px: 16, py: 14, gap: 14 }, sections),
+    body,
   ]);
 }
 

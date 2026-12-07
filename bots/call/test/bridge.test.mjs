@@ -1,0 +1,22 @@
+// node test/bridge.test.mjs  (fake runner, no OpenCode needed)
+import assert from 'node:assert/strict';
+import { createBridge, speakable } from '../lib/bridge.mjs';
+const TOKEN = 'x'.repeat(24); let release;
+const run = ({ dir, task }) => new Promise((r) => { release = () => r({ code: 0, out: `\x1b[32mHecho en ${dir}\x1b[0m: ${task} **ok**\n\`\`\`js\ncode\n\`\`\`` }); });
+const b = createBridge({ token: TOKEN, projects: { demo: { dir: 'D:/x', agent: 'researcher' } }, run, maxParallel: 1 });
+const srv = b.server(); await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+const call = async (p, body, tok = TOKEN) => { const r = await fetch(`http://127.0.0.1:${srv.address().port}${p}`, { method: 'POST', headers: { authorization: 'Bearer ' + tok }, body: JSON.stringify(body) }); return { s: r.status, j: await r.json() }; };
+assert.equal((await call('/fish/tools/opencode_status', {}, 'wrong')).s, 401);
+assert.equal((await call('/fish/tools/run_opencode_task', { task: 'a', project_key: '../etc' })).s, 400, 'project allowlist');
+for (const k of ['constructor', '__proto__', 'toString']) assert.equal((await call('/fish/tools/run_opencode_task', { task: 'a', project_key: k })).s, 400, 'inherited key ' + k);
+const a = await call('/fish/tools/run_opencode_task', { task: 'lee el README', project_key: 'demo' });
+assert.equal(a.j.task_ref, '1'); assert.equal(a.j.status, 'running');
+assert.equal((await call('/fish/tools/run_opencode_task', { task: 'otra', project_key: 'demo' })).s, 429, 'parallel cap');
+assert.equal((await call('/fish/tools/opencode_status', { task_ref: '1' })).j.status, 'running');
+release(); await new Promise((r) => setTimeout(r, 30));
+const d = await call('/fish/tools/opencode_status', { task_ref: '1' });
+assert.equal(d.j.status, 'done'); assert.ok(d.j.summary.includes('código omitido') && !d.j.summary.includes('\x1b') && !d.j.summary.includes('**'));
+assert.equal((await call('/fish/tools/opencode_status', { task_ref: '99' })).s, 404);
+assert.throws(() => createBridge({ token: 'short', projects: {}, run }));
+assert.ok(speakable('a'.repeat(2000)).length <= 601);
+console.log('OK bridge'); srv.close();

@@ -1,0 +1,582 @@
+// Plain node:assert checks for call/plugin.js and call/callprefs.js. Run with `node call/test/plugin.test.mjs`.
+//
+// The feature no longer carries provider keys: the child's environment is the two ports plus the window's bridge token,
+// and the keys live in call/.env, which the server loads itself. What these checks pin down is that split, the page the
+// tab embeds (`ensure` / `attach`), and one localized reason per failure.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const plugin = require("../plugin.js");
+const callprefs = require("../callprefs.js");
+
+const bots = { b1: { id: "b1", sessionId: "s1" } };
+
+function makeCtx(parts) {
+	const services = {
+		System: parts.system,
+		Process: parts.process,
+		Http: parts.http,
+		Browser: parts.browser,
+		Toast: parts.toast,
+	};
+	const disposing = {
+		connected: [],
+		Connect(fn) {
+			this.connected.push(fn);
+		},
+	};
+	return {
+		Disposing: disposing,
+		GetService(name) {
+			if (Object.prototype.hasOwnProperty.call(services, name) && services[name] != null) {
+				return services[name];
+			}
+			throw new Error("no such service: " + name);
+		},
+	};
+}
+
+function makeSystem(ports) {
+	const calls = { free: 0, external: [] };
+	return {
+		calls,
+		FreePort() {
+			const value = ports[calls.free];
+			calls.free += 1;
+			return value == null ? null : value;
+		},
+		OpenExternal(url) {
+			calls.external.push(url);
+		},
+	};
+}
+
+function makeProcess(fail) {
+	const state = { spawns: [], kills: 0 };
+	return {
+		state,
+		Spawn(spec) {
+			if (fail) {
+				throw new Error(fail);
+			}
+			state.spawns.push(spec);
+			return {
+				Id: state.spawns.length,
+				Running: () => true,
+				Write: () => false,
+				Kill: () => {
+					state.kills += 1;
+				},
+				WaitAsync: async () => ({ code: 0, timedOut: false, killed: true }),
+				Exited: { Connect: () => {} },
+			};
+		},
+	};
+}
+
+function makeHttp(order, ok) {
+	const state = { requests: [] };
+	return {
+		state,
+		async FetchAsync(request) {
+			state.requests.push(request);
+			order.push("health");
+			return { ok, status: ok ? 200 : 503, headers: {}, text: "", json: ok ? { ok: true } : null };
+		},
+	};
+}
+
+// A page of the host's browser engine. `Close` ends it, as the host's does.
+function makeTab(url) {
+	const state = { closes: 0, url };
+	return {
+		Id: "tab:" + url,
+		state,
+		IsOpen() {
+			return state.closes === 0;
+		},
+		Url() {
+			return state.url;
+		},
+		Navigate(next) {
+			state.url = next;
+		},
+		Close() {
+			state.closes += 1;
+		},
+	};
+}
+
+function makeBrowser(order, options) {
+	const settings = options != null ? options : {};
+	const state = { opens: [], availableCalls: 0, tabs: [] };
+	return {
+		state,
+		Available() {
+			state.availableCalls += 1;
+			return settings.available !== false;
+		},
+		Engine() {
+			return { state: settings.engine ?? (settings.available === false ? "unsupported" : "ready") };
+		},
+		Tabs() {
+			return state.tabs;
+		},
+		async OpenAsync(spec) {
+			if (settings.fail) {
+				throw new Error("browser refused");
+			}
+			state.opens.push(spec);
+			const tab = makeTab(spec.url);
+			state.tabs.push(tab);
+			order.push("open");
+			return tab;
+		},
+	};
+}
+
+function makeToast(state) {
+	return {
+		Show(spec) {
+			state.push(spec);
+		},
+	};
+}
+
+// t with placeholders, so a spawn failure's text can be checked.
+function tArgs(key, args) {
+	if (args == null) {
+		return key;
+	}
+	return key + "|" + Object.keys(args).sort().map((name) => args[name]).join(",");
+}
+
+// ensure() starts one child on both free ports and answers [url, null]; attach() opens that page in the background and
+// reuses it while its tab lives; openCall() still opens the same page in the session's side region.
+{
+	const order = [];
+	const logged = [];
+	const toasts = [];
+	const system = makeSystem([4501, 4578]);
+	const processService = makeProcess(false);
+	const http = makeHttp(order, true);
+	const browser = makeBrowser(order, {});
+	const ctx = makeCtx({ system, process: processService, http, browser, toast: makeToast(toasts) });
+	const call = plugin.create(ctx, { t: (key) => key, log: (line) => logged.push(line) });
+
+	assert.equal(call.available(), true);
+
+	const [url, why] = await call.ensure(bots.b1);
+	assert.equal(url, "http://127.0.0.1:4501/?bot=b1");
+	assert.equal(why, null);
+	assert.deepEqual(order, ["health"], "the health poll runs before the page is shown");
+	assert.equal(processService.state.spawns.length, 1, "one child per window");
+	assert.equal(system.calls.free, 2, "FreePort for both ports");
+
+	const spec = processService.state.spawns[0];
+	assert.equal(spec.program, "node");
+	assert.equal(spec.args.length, 1);
+	assert.match(spec.args[0], /[\\/]call[\\/]server\.mjs$/);
+	assert.match(spec.cwd, /[\\/]call$/);
+	assert.equal(spec.env.PORT, "4501");
+	assert.equal(spec.env.OPENCODE_SERVE_PORT, "4578");
+	assert.deepEqual(Object.keys(spec.env).sort(), ["OPENCODE_SERVE_PORT", "PORT"], "only the ports: keys come from call/.env");
+	assert.doesNotMatch(JSON.stringify(spec.env), /FISH_|ELEVENLABS_|OPENAI_|API_KEY|AGENT_ID|secret|password/i, "no provider key in the spawn env");
+	assert.equal(http.state.requests[0].url, "http://127.0.0.1:4501/api/health");
+
+	const [again, againWhy] = await call.ensure(bots.b1);
+	assert.equal(again, url);
+	assert.equal(againWhy, null);
+	assert.equal(order.filter((step) => step === "health").length, 1, "the second ensure reuses the child");
+	assert.equal(processService.state.spawns.length, 1);
+
+	const [tab, tabWhy] = await call.attach(bots.b1);
+	assert.equal(tabWhy, null);
+	assert.equal(tab.Url(), url);
+	assert.equal(browser.state.opens.length, 1);
+	const opened = browser.state.opens[0];
+	assert.equal(opened.url, url);
+	assert.equal(opened.sessionId, "s1");
+	assert.equal(opened.background, true, "the panel keeps the keyboard");
+	assert.equal(opened.pane, undefined, "the inline page is not asked to sit in a side pane");
+
+	const [sameTab] = await call.attach(bots.b1);
+	assert.equal(sameTab, tab, "a redraw reuses the open page");
+	assert.equal(browser.state.opens.length, 1);
+
+	await call.openCall(bots.b1);
+	assert.equal(browser.state.opens.length, 2, "the menu item and the command open the side region");
+	assert.equal(browser.state.opens[1].pane, "side");
+	assert.equal(browser.state.opens[1].sessionId, "s1");
+
+	call.stop();
+	assert.equal(processService.state.kills, 1, "stop kills the child");
+	assert.deepEqual(toasts, []);
+	assert.deepEqual(logged, []);
+
+	ctx.Disposing.connected[0]();
+}
+
+// The window's bridge token is the only extra value the child gets, and it arrives as init.js passes it, through
+// options.getBridgeToken; a legacy getCallEnv is ignored, so no key string can reach the child, a toast or the log.
+{
+	const order = [];
+	const logged = [];
+	const toasts = [];
+	const system = makeSystem([4511, 4579]);
+	const processService = makeProcess(false);
+	const http = makeHttp(order, true);
+	const browser = makeBrowser(order, {});
+	const ctx = makeCtx({ system, process: processService, http, browser, toast: makeToast(toasts) });
+	const secrets = {
+		FISH_API_KEY: "fish-secret-123",
+		ELEVENLABS_API_KEY: "eleven-secret-456",
+		OPENAI_API_KEY: "sk-secret-789",
+	};
+	const call = plugin.create(ctx, {
+		t: (key) => key,
+		log: (line) => logged.push(line),
+		getBridgeToken: () => "bridge-token-abc",
+		getCallEnv: () => ({ ...secrets }),
+	});
+
+	await call.ensure(bots.b1);
+	const spec = processService.state.spawns[0];
+	assert.deepEqual(Object.keys(spec.env).sort(), ["BRIDGE_TOOL_TOKEN", "OPENCODE_SERVE_PORT", "PORT"]);
+	assert.equal(spec.env.BRIDGE_TOOL_TOKEN, "bridge-token-abc", "options.getBridgeToken reaches the child env");
+
+	const leaked = JSON.stringify({ env: spec.env, logged, toasts });
+	for (const value of Object.values(secrets)) {
+		assert.equal(leaked.includes(value), false, "no provider key in the child env, the log or the toasts");
+	}
+	assert.deepEqual(toasts, []);
+	assert.deepEqual(logged, []);
+
+	call.stop();
+}
+
+// An empty bridge token is left out rather than passed as an empty string, and one that throws is treated the same.
+{
+	const order = [];
+	const system = makeSystem([4521, 4579, 4522, 4580]);
+	const processService = makeProcess(false);
+	const ctx = makeCtx({
+		system,
+		process: processService,
+		http: makeHttp(order, true),
+		browser: makeBrowser(order, {}),
+	});
+	const call = plugin.create(ctx, { t: (key) => key, getBridgeToken: () => "" });
+	await call.ensure(bots.b1);
+	assert.deepEqual(Object.keys(processService.state.spawns[0].env).sort(), ["OPENCODE_SERVE_PORT", "PORT"]);
+	call.stop();
+
+	const throwing = plugin.create(ctx, {
+		t: (key) => key,
+		getBridgeToken: () => {
+			throw new Error("no random source");
+		},
+	});
+	await throwing.ensure(bots.b1);
+	assert.deepEqual(Object.keys(processService.state.spawns[1].env).sort(), ["OPENCODE_SERVE_PORT", "PORT"]);
+	throwing.stop();
+}
+
+// An older caller's `bridgeToken` still works, and getBridgeToken wins when both are given.
+{
+	const order = [];
+	const system = makeSystem([4531, 4579, 4532, 4579]);
+	const processService = makeProcess(false);
+	const ctx = makeCtx({
+		system,
+		process: processService,
+		http: makeHttp(order, true),
+		browser: makeBrowser(order, {}),
+	});
+	const legacy = plugin.create(ctx, { t: (key) => key, bridgeToken: "legacy-token-1" });
+	await legacy.ensure(bots.b1);
+	assert.equal(processService.state.spawns[0].env.BRIDGE_TOOL_TOKEN, "legacy-token-1");
+	legacy.stop();
+
+	const both = plugin.create(ctx, {
+		t: (key) => key,
+		bridgeToken: "legacy-token-2",
+		getBridgeToken: () => "fresh-token-2",
+	});
+	await both.ensure(bots.b1);
+	assert.equal(processService.state.spawns[1].env.BRIDGE_TOOL_TOKEN, "fresh-token-2", "getBridgeToken wins");
+	both.stop();
+}
+
+// Each failure has its own localized reason: could not find the folder, node missing, no free port, the host refusing
+// the spawn (its own text, cut to 120 characters), and a server that never became healthy.
+{
+	const reasons = [];
+
+	// The call folder cannot be found.
+	{
+		const toasts = [];
+		const logged = [];
+		const ctx = makeCtx({
+			system: makeSystem([4551, 4583]),
+			process: makeProcess(false),
+			http: makeHttp([], true),
+			browser: makeBrowser([], {}),
+			toast: makeToast(toasts),
+		});
+		const call = plugin.create(ctx, {
+			t: (key) => key,
+			log: (line) => logged.push(line),
+			callDir: () => null,
+		});
+		const [url, why] = await call.ensure(bots.b1);
+		assert.equal(url, null);
+		assert.equal(why, "call.dirNotFound");
+		assert.deepEqual(logged, [], "a reason the tab shows is not also logged");
+		assert.deepEqual(toasts, []);
+		reasons.push(why);
+	}
+
+	// node is not on PATH: the spawn throws ENOENT.
+	{
+		const system = makeSystem([4561, 4584]);
+		const processService = makeProcess("spawn node ENOENT");
+		const ctx = makeCtx({ system, process: processService, http: makeHttp([], true), browser: makeBrowser([], {}) });
+		const call = plugin.create(ctx, { t: (key) => key });
+		const [url, why] = await call.ensure(bots.b1);
+		assert.equal(url, null);
+		assert.equal(why, "call.nodeMissing");
+		reasons.push(why);
+	}
+
+	// No free port.
+	{
+		const ctx = makeCtx({
+			system: makeSystem([]),
+			process: makeProcess(false),
+			http: makeHttp([], true),
+			browser: makeBrowser([], {}),
+		});
+		const call = plugin.create(ctx, { t: (key) => key });
+		const [url, why] = await call.ensure(bots.b1);
+		assert.equal(url, null);
+		assert.equal(why, "call.portMissing");
+		reasons.push(why);
+	}
+
+	// The system refuses the spawn: the host's text comes with it, cut to 120 characters.
+	{
+		const error = "x".repeat(200);
+		const ctx = makeCtx({
+			system: makeSystem([4571, 4585]),
+			process: makeProcess("spawn node " + error),
+			http: makeHttp([], true),
+			browser: makeBrowser([], {}),
+		});
+		const call = plugin.create(ctx, { t: tArgs });
+		const [url, why] = await call.ensure(bots.b1);
+		assert.equal(url, null);
+		assert.equal(why, "call.spawnFailed|" + ("spawn node " + error).slice(0, 120));
+		assert.equal(why.length, "call.spawnFailed|".length + 120, "the host's text is cut to 120 characters");
+		reasons.push(why);
+	}
+
+	// The server never answers its health check.
+	{
+		const http = {
+			async FetchAsync() {
+				return { ok: false, status: 503, headers: {}, text: "", json: null };
+			},
+		};
+		const ctx = makeCtx({
+			system: makeSystem([4581, 4586]),
+			process: makeProcess(false),
+			http,
+			browser: makeBrowser([], {}),
+		});
+		const call = plugin.create(ctx, { t: (key) => key, healthTimeoutMs: 40, healthStepMs: 5 });
+		const [url, why] = await call.ensure(bots.b1);
+		assert.equal(url, null);
+		assert.equal(why, "call.notReady");
+		reasons.push(why);
+	}
+
+	assert.equal(new Set(reasons).size, 5, "every failure reason has its own line");
+}
+
+// Opening from the menu item reports its failure once, as a toast, and does not throw into the caller.
+{
+	const logged = [];
+	const toasts = [];
+	const ctx = makeCtx({
+		system: makeSystem([4601, 4602]),
+		process: makeProcess("spawn node ENOENT"),
+		http: makeHttp([], true),
+		browser: makeBrowser([], {}),
+		toast: makeToast(toasts),
+	});
+	const call = plugin.create(ctx, { t: (key) => key, log: (line) => logged.push(line) });
+	await assert.doesNotReject(() => call.openCall(bots.b1));
+	assert.equal(toasts.length, 1);
+	assert.equal(toasts[0].description, "call.nodeMissing");
+	assert.deepEqual(logged, ["call.nodeMissing"]);
+}
+
+// Without a browser engine the tab and openCall say why; the system browser is never opened automatically.
+{
+	const order = [];
+	const system = makeSystem([4611, 4612]);
+	const processService = makeProcess(false);
+	const http = makeHttp(order, true);
+	const browser = makeBrowser(order, { available: false });
+	const toasts = [];
+	const ctx = makeCtx({ system, process: processService, http, browser, toast: makeToast(toasts) });
+	const call = plugin.create(ctx, { t: (key) => key });
+
+	const [tab, why] = await call.attach(bots.b1);
+	assert.equal(tab, null);
+	assert.equal(why, "call.browserMissing");
+	assert.equal(browser.state.opens.length, 0);
+
+	assert.equal(await call.openCall(bots.b1), false);
+	assert.deepEqual(system.calls.external, [], "never falls back to the system browser by itself");
+	assert.deepEqual(toasts.map((x) => x.description), ["call.browserMissing"]);
+	call.stop();
+}
+
+// A page the session already shows for this bot is adopted instead of opened again; a closed one is not.
+{
+	const order = [];
+	const system = makeSystem([4621, 4622]);
+	const browser = makeBrowser(order, {});
+	const existing = makeTab("http://127.0.0.1:4621/?bot=b1");
+	browser.state.tabs.push(existing);
+	const ctx = makeCtx({ system, process: makeProcess(false), http: makeHttp(order, true), browser });
+	const call = plugin.create(ctx, { t: (key) => key });
+
+	const [tab] = await call.attach(bots.b1);
+	assert.equal(tab, existing);
+	assert.equal(browser.state.opens.length, 0, "the open page is reused");
+
+	call.detach(bots.b1);
+	assert.equal(existing.state.closes, 1, "detach closes the page");
+
+	const [fresh] = await call.attach(bots.b1);
+	assert.notEqual(fresh, existing, "a closed page is not adopted");
+	assert.equal(browser.state.opens.length, 1);
+	call.stop();
+}
+
+// Retry from the tab: the page is closed, the failed child stopped, and one new child with fresh ports takes over.
+{
+	const order = [];
+	const system = makeSystem([4631, 4632, 4633, 4634]);
+	const processService = makeProcess(false);
+	const browser = makeBrowser(order, {});
+	const ctx = makeCtx({ system, process: processService, http: makeHttp(order, true), browser });
+	const call = plugin.create(ctx, { t: (key) => key });
+
+	const [first] = await call.attach(bots.b1);
+	assert.equal(processService.state.spawns.length, 1);
+
+	const [second, why] = await call.retry(bots.b1);
+	assert.equal(why, null);
+	assert.equal(first.state.closes, 1, "the old page is closed");
+	assert.equal(processService.state.kills, 1, "the failed child is stopped");
+	assert.equal(processService.state.spawns.length, 2, "retry respawns exactly once");
+	assert.equal(processService.state.spawns[1].env.PORT, "4633", "the new child gets fresh ports");
+	assert.equal(second.Url(), "http://127.0.0.1:4633/?bot=b1");
+	assert.equal(system.calls.free, 4);
+
+	call.stop();
+}
+
+// Settings API: POSTs carry x-rune-call and a json body; key values are never traced; options are cached; and with
+// closeOnHangup off a hang-up does not run browser.close (with it on, it does).
+for (const closeOnHangup of [false, true]) {
+	const requests = [];
+	const runs = [];
+	const traced = [];
+	let ends = 0;
+	const http = {
+		async FetchAsync(req) {
+			requests.push(req);
+			if (req.url.endsWith("/api/health")) {
+				return { ok: true, status: 200, json: { ok: true, ends } };
+			}
+			if (req.url.endsWith("/api/settings")) {
+				return { ok: true, status: 200, json: { options: { closeOnHangup, autoDial: false, captions: true, openChat: false }, bots: {} } };
+			}
+			if (req.url.includes("/api/agents?")) {
+				return { ok: true, status: 200, json: { ok: true, agents: [{ id: "ag_1", name: "Nyx" }], current: "ag_1" } };
+			}
+			if (req.url.endsWith("/api/keys")) {
+				return { ok: true, status: 200, json: { ok: true, keys: { OPENAI_API_KEY: true } } };
+			}
+			if (req.url.endsWith("/api/voice-preview")) {
+				return req.json.provider === "fish" ? { ok: true, status: 200, json: { ok: true, voiceId: "a".repeat(32) } } : { ok: false, status: 503, json: { ok: false, reason: "no key" } };
+			}
+			return { ok: false, status: 404, json: null };
+		},
+	};
+	const processService = makeProcess(false);
+	processService.RunAsync = async (spec) => {
+		traced.push(spec.args.join(" "));
+		return { ok: true, stdout: "" };
+	};
+	const services = { System: makeSystem([4701, 4702]), Process: processService, Http: http, Browser: makeBrowser([], {}), Commands: { Run: (name) => runs.push(name) } };
+	const ctx = { GetService: (name) => services[name] };
+	const call = plugin.create(ctx, { t: (key) => key, callDir: () => "/x/call" });
+	assert.deepEqual(call.options(), { closeOnHangup: true, autoDial: true, captions: true, openChat: false }, "defaults before the first read");
+	const [keys, why] = await call.saveKeys({ OPENAI_API_KEY: "sk-fake-plugin-123" });
+	assert.equal(why, null);
+	assert.deepEqual(keys.keys, { OPENAI_API_KEY: true });
+	const post = requests.find((r) => r.url.endsWith("/api/keys"));
+	assert.equal(post.method, "POST");
+	assert.equal(post.headers["x-rune-call"], "1");
+	assert.deepEqual(post.json, { OPENAI_API_KEY: "sk-fake-plugin-123" });
+	const [agents, agentsWhy] = await call.getAgents("elevenlabs");
+	assert.equal(agentsWhy, null);
+	assert.deepEqual(agents.agents, [{ id: "ag_1", name: "Nyx" }]);
+	const agentsReq = requests.find((r) => r.url.includes("/api/agents?"));
+	assert.equal(agentsReq.method, "GET");
+	assert.ok(agentsReq.url.endsWith("/api/agents?provider=elevenlabs"), "provider in the query");
+	const [pv, pvWhy] = await call.previewVoice("fish", "", "bot-a");
+	assert.equal(pvWhy, null);
+	assert.equal(pv.ok, true);
+	const pvReq = requests.find((r) => r.url.endsWith("/api/voice-preview"));
+	assert.equal(pvReq.method, "POST");
+	assert.equal(pvReq.headers["x-rune-call"], "1");
+	assert.deepEqual(pvReq.json, { provider: "fish", voiceId: "", botId: "bot-a" });
+	assert.ok(pvReq.timeout > 5, "a sample download gets more than the usual 5 s");
+	const [pvBad, pvBadWhy] = await call.previewVoice("openai", "a".repeat(32), "bot-a");
+	assert.equal(pvBad, null);
+	assert.equal(pvBadWhy, "call.voice.try.failed", "the server's short reason becomes the localized failure text");
+	const [settings] = await call.getSettings();
+	assert.equal(settings.options.autoDial, false);
+	assert.equal(call.options().autoDial, false, "options cached for the panel");
+	await new Promise((resolve) => setTimeout(resolve, 300)); // the watcher has read ends=0 by now
+	ends = 1;
+	await new Promise((resolve) => setTimeout(resolve, 2600));
+	assert.deepEqual(runs, closeOnHangup ? ["browser.close"] : [], "closeOnHangup decides whether the tab closes");
+	assert.ok(!traced.some((line) => line.includes("sk-fake-plugin-123")), "no key in the trace");
+	call.stop();
+}
+
+// The prefs helper holds nothing any more, so no key can be stored there or come back to the panel.
+{
+	const base = { sidebarSize: "medium", call: { fishKey: "fish-key-1", provider: "elevenlabs" } };
+	assert.deepEqual(callprefs.read(base), {}, "an old record reads as empty");
+	assert.deepEqual(callprefs.publicView(base), {});
+	assert.equal(callprefs.write(base).call.fishKey, "fish-key-1", "write leaves the caller's object as it was");
+	assert.deepEqual(callprefs.write(base, "fishKey", "fish-key-2"), base, "write stores no key");
+	assert.deepEqual(callprefs.read(null), {});
+	assert.deepEqual(callprefs.write(null), {});
+}
+
+console.log(
+	"OK call/plugin: ports-only env plus the bridge token from getBridgeToken, no getCallEnv secrets, ensure/attach " +
+		"page for the tab, ?bot= URL, background page, side-pane and system-browser fallbacks, five failure reasons, " +
+		"retry respawns once, stop kills, no prefs secrets",
+);

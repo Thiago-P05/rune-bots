@@ -1,0 +1,18 @@
+[
+  { "id": "933563129e564b19a115bedd57b7406a", "lang": "en", "name": "Sarah", "gender": "f", "desc": "Soft and close" },
+  { "id": "e3cd384158934cc9a01029cd7d278634", "lang": "en", "name": "Laura", "gender": "f", "desc": "Warm and calm" },
+  { "id": "b347db033a6549378b48d00acb0d06cd", "lang": "en", "name": "Selene", "gender": "f", "desc": "Clear and expressive" },
+  { "id": "f48d143a59a946ab87c0130fd081f349", "lang": "en", "name": "Polo", "gender": "f", "desc": "Bright and natural" },
+  { "id": "8f0d80aa445544ff82d1237bbba7e270", "lang": "en", "name": "Adam", "gender": "m", "desc": "Young and energetic" },
+  { "id": "0b74ead073f2474a904f69033535b98e", "lang": "en", "name": "Calm", "gender": "m", "desc": "Serene and kind" },
+  { "id": "536d3a5e000945adb7038665781a4aca", "lang": "en", "name": "Ethan", "gender": "m", "desc": "Clear and steady" },
+  { "id": "bf322df2096a46f18c579d0baa36f41d", "lang": "en", "name": "Adrian", "gender": "m", "desc": "Warm storyteller" },
+  { "id": "692eb1e1023242219dc8caae8c56fb12", "lang": "es", "name": "Verity", "gender": "f", "desc": "Conversational" },
+  { "id": "c11e80c135c3432a95d54519f43a2519", "lang": "es", "name": "Vale", "gender": "f", "desc": "Friendly and bright" },
+  { "id": "70fb19852a484f3eb1d040423e2a8be7", "lang": "es", "name": "Nagi", "gender": "f", "desc": "Crisp and modern" },
+  { "id": "bfed5c0810a347dbb62e8ccce7f59c48", "lang": "es", "name": "Sofía", "gender": "f", "desc": "Warm and natural" },
+  { "id": "a07c76649e39469e900195450f39eaf9", "lang": "es", "name": "Félix", "gender": "m", "desc": "Young and relaxed" },
+  { "id": "5e503fc64ded446a9f8636b6009db547", "lang": "es", "name": "Verity (man)", "gender": "m", "desc": "Conversational" },
+  { "id": "a1fe2e1b6f324e27929d5088f2d09be3", "lang": "es", "name": "Valentino", "gender": "m", "desc": "Deep and clear" },
+  { "id": "def180b161a3498db94025d5124fcb2a", "lang": "es", "name": "Néstor", "gender": "m", "desc": "Steady broadcaster" }
+]

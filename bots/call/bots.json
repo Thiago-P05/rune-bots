@@ -1,0 +1,14 @@
+[
+  {
+    "id": "default",
+    "name": "Agent",
+    "emoji": "📞"
+  },
+  {
+    "id": "opencode-llm",
+    "name": "Agent · OpenCode",
+    "emoji": "🧠",
+    "agentId": "YOUR_FISH_CUSTOM_LLM_AGENT_ID",
+    "customLlm": true
+  }
+]

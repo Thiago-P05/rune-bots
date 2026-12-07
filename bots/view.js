@@ -901,12 +901,555 @@ function gallery() {
   return ui.col({ gap: 2 }, rows);
 }
 
+// Call settings (optional call/ feature). The call server owns them (call/callsettings.json and call/.env); this page
+// only reads and writes them through deps.call. Key values go out once on Save and are never read back: the server
+// answers "set / not set" only.
+const CALL_PROVIDERS = ["fish", "opencode-local", "opencode", "openai", "elevenlabs", "grok"];
+const CALL_KEYS = ["FISH_API_KEY", "FISH_AGENT_ID", "OPENAI_API_KEY", "ELEVENLABS_API_KEY", "ELEVENLABS_AGENT_ID", "XAI_API_KEY"];
+const CALL_OPTIONS = ["closeOnHangup", "autoDial", "captions", "openChat"];
+// Agent id rows pick from the account's agents by name; the API key row each list depends on.
+const CALL_AGENT_ROWS = { FISH_AGENT_ID: "fish", ELEVENLABS_AGENT_ID: "elevenlabs" };
+const CALL_AGENT_KEYS = { FISH_API_KEY: "fish", ELEVENLABS_API_KEY: "elevenlabs" };
+// agents[provider]: null (not fetched) or { loading, ok, reason, list: [{ id, name }], current }. manual[name]: paste field.
+// trying[botId]: a "Try voice" sample is being fetched for that bot.
+const callUi = { loading: false, loaded: false, error: null, settings: null, keys: null, openBotId: null, instr: {}, instrSaved: {}, keyEditors: {}, busy: {}, agents: {}, manual: {}, trying: {}, playingBot: null, playTimer: null };
+// The stored provider is one value; Settings shows it as two choices. "opencode" is Fish's voice with the bot's own
+// OpenCode model talking. ElevenLabs and OpenAI only have their own model talking for now.
+const CALL_VOICE_PROVIDERS = ["fish", "elevenlabs", "openai", "grok"];
+const callVoiceOf = (provider) => (provider === "opencode" || provider === "opencode-local" ? "fish" : provider);
+const callTalkerOf = (provider) => (provider === "opencode-local" || provider === "opencode" ? "opencode-local" : "provider");
+const callProviderOf = (voice, talker) => (voice === "fish" && talker === "opencode-local" ? "opencode-local" : voice);
+
+function callToast(description) {
+  deps.toast.Show({ title: deps.t("toast.error"), description, variant: "error" });
+}
+
+async function loadCall() {
+  if (deps.call == null || callUi.loading) {
+    return;
+  }
+  callUi.loading = true;
+  let settingsJson = null;
+  let why = null;
+  let keysJson = null;
+  try {
+    [settingsJson, why] = await deps.call.getSettings();
+    if (settingsJson != null) {
+      [keysJson] = await deps.call.getKeys();
+    }
+  } catch (e) {
+    why = e != null && e.message != null ? String(e.message) : String(e);
+  } finally {
+    callUi.loading = false;
+    callUi.loaded = true;
+  }
+  callUi.error = settingsJson == null ? why : null;
+  if (settingsJson != null) {
+    callUi.settings = settingsJson;
+    // Sync instruction editors with server changes without discarding unsaved user edits.
+    const botsMap = settingsJson.bots ?? {};
+    for (const [botId, editor] of Object.entries(callUi.instr)) {
+      if (editor == null) {
+        continue;
+      }
+      const fresh = typeof (botsMap[botId] && botsMap[botId].instructions) === "string" ? botsMap[botId].instructions : "";
+      const prev = callUi.instrSaved[botId] ?? "";
+      if (editor.Text() === prev && fresh !== prev) {
+        editor.SetText(fresh);
+      }
+      callUi.instrSaved[botId] = fresh;
+    }
+  }
+  if (keysJson != null && keysJson.keys != null) {
+    callUi.keys = keysJson.keys;
+  }
+  deps.changed.Fire();
+}
+
+// One fetch per provider until the user presses refresh or saves that provider's key: no loops.
+async function loadAgents(provider) {
+  const cur = callUi.agents[provider];
+  if (cur != null && cur.loading) {
+    return;
+  }
+  callUi.agents[provider] = { loading: true, ok: false, reason: null, list: [], current: cur != null ? cur.current : null };
+  deps.changed.Fire();
+  let json = null;
+  let why = null;
+  try {
+    if (typeof deps.call.getAgents === "function") {
+      [json, why] = await deps.call.getAgents(provider);
+    }
+  } catch (e) {
+    why = e != null && e.message != null ? String(e.message) : String(e);
+  }
+  const state = { loading: false, ok: false, reason: null, list: [], current: null };
+  if (json == null) {
+    state.reason = why ?? deps.t("call.agents.failed", { reason: "?" });
+  } else {
+    state.current = typeof json.current === "string" && json.current !== "" ? json.current : null;
+    if (json.ok === true && Array.isArray(json.agents)) {
+      state.list = json.agents
+        .filter((a) => a != null && typeof a.id === "string" && a.id !== "")
+        .map((a) => ({ id: a.id, name: typeof a.name === "string" && a.name !== "" ? a.name : a.id }));
+      state.ok = state.list.length > 0;
+      state.reason = state.ok ? null : deps.t("call.agents.none");
+    } else {
+      state.reason = json.reason === "no key"
+        ? deps.t("call.agents.noKey")
+        : deps.t("call.agents.failed", { reason: typeof json.reason === "string" ? json.reason : "?" });
+    }
+  }
+  callUi.agents[provider] = state;
+  deps.changed.Fire();
+}
+
+async function saveCall(patch) {
+  // Optimistically merge options/bot fields so selects and switches respond immediately.
+  if (callUi.settings != null && patch != null) {
+    if (patch.options != null) {
+      callUi.settings.options = Object.assign({}, callUi.settings.options ?? {}, patch.options);
+    }
+    if (patch.bots != null) {
+      const nextBots = Object.assign({}, callUi.settings.bots ?? {});
+      for (const [id, fields] of Object.entries(patch.bots)) {
+        nextBots[id] = Object.assign({}, nextBots[id] ?? {}, fields);
+        if (typeof fields.instructions === "string") {
+          callUi.instrSaved[id] = fields.instructions;
+        }
+      }
+      callUi.settings.bots = nextBots;
+    }
+    deps.changed.Fire();
+  }
+  let json = null;
+  let why = null;
+  try {
+    [json, why] = await deps.call.saveSettings(patch);
+  } catch (e) {
+    why = e != null && e.message != null ? String(e.message) : String(e);
+  }
+  if (json == null) {
+    callToast(why);
+  } else if (callUi.settings != null) {
+    callUi.settings.options = json.options;
+    callUi.settings.bots = json.bots;
+  }
+  deps.changed.Fire();
+}
+
+async function saveKey(name, value) {
+  callUi.busy[name] = true;
+  deps.changed.Fire();
+  let json = null;
+  let why = null;
+  try {
+    [json, why] = await deps.call.saveKeys({ [name]: value });
+  } catch (e) {
+    why = e != null && e.message != null ? String(e.message) : String(e);
+  } finally {
+    callUi.busy[name] = false;
+  }
+  if (json == null) {
+    callToast(why);
+  } else {
+    callUi.keys = json.keys;
+    if (callUi.keyEditors[name] != null) {
+      callUi.keyEditors[name].SetText("");
+    }
+    const agentState = callUi.agents[CALL_AGENT_ROWS[name]];
+    if (agentState != null) {
+      agentState.current = value;
+    }
+    if (CALL_AGENT_KEYS[name] != null) {
+      callUi.agents[CALL_AGENT_KEYS[name]] = null; // a new key may list other agents: fetched again on the next render
+    }
+    deps.toast.Show({ title: deps.t("call.keys.title"), description: deps.t(value == null ? "call.keys.cleared" : "call.keys.saved", { name }), variant: "success" });
+    // Providers may have changed availability.
+    try {
+      const [fresh] = await deps.call.getSettings();
+      if (fresh != null) {
+        callUi.settings = fresh;
+      }
+    } catch (e) {
+      // Keep the current settings if the refresh fails.
+    }
+  }
+  deps.changed.Fire();
+}
+
+// Rune plugins have no audio API: the call server fetches the sample and plays it on this computer.
+// Pressing again while playing stops the sample immediately.
+async function stopTryVoice() {
+  if (callUi.playTimer != null) {
+    clearTimeout(callUi.playTimer);
+    callUi.playTimer = null;
+  }
+  callUi.playingBot = null;
+  callUi.trying = {};
+  deps.changed.Fire();
+  if (typeof deps.call.stopVoicePreview === "function") {
+    try {
+      await deps.call.stopVoicePreview();
+    } catch (e) {
+      // Best effort stop.
+    }
+  }
+}
+
+async function tryVoice(bot, voiceProvider, voiceId) {
+  if (callUi.playingBot === bot.id || callUi.trying[bot.id] === true) {
+    await stopTryVoice();
+    return;
+  }
+  if (callUi.playTimer != null) {
+    clearTimeout(callUi.playTimer);
+    callUi.playTimer = null;
+  }
+  callUi.playingBot = null;
+  callUi.trying[bot.id] = true;
+  deps.changed.Fire();
+  let json = null;
+  let why = null;
+  try {
+    [json, why] = await deps.call.previewVoice(voiceProvider, voiceId, bot.id);
+  } catch (e) {
+    why = e != null && e.message != null ? String(e.message) : String(e);
+  } finally {
+    callUi.trying[bot.id] = false;
+  }
+  if (json == null) {
+    callToast(why);
+  } else if (json.ok !== true) {
+    callToast(deps.t("call.voice.try.failed", { reason: typeof json.reason === "string" ? json.reason : "?" }));
+  } else {
+    callUi.playingBot = bot.id;
+    // Server caps preview playback at 30 s; reset the button icon once it finishes.
+    callUi.playTimer = setTimeout(() => {
+      if (callUi.playingBot === bot.id) {
+        callUi.playingBot = null;
+        callUi.playTimer = null;
+        deps.changed.Fire();
+      }
+    }, 30500);
+  }
+  deps.changed.Fire();
+}
+
+function callBotSection(view, bot) {
+  const stored = (callUi.settings.bots ?? {})[bot.id] ?? {};
+  const catalog = callUi.settings.catalog ?? {};
+  const rawProvider = CALL_PROVIDERS.includes(stored.provider) ? stored.provider : "fish";
+  const voiceProvider = callVoiceOf(rawProvider);
+  const available = catalog.providers ?? {};
+  const voicesOf = (p) => ((catalog.voices ?? {})[p] ?? []).filter((v) => v != null && typeof v.id === "string");
+  const voices = voicesOf(voiceProvider); // "opencode" speaks with Fish's voices
+  // The voice model is picked per voice provider: "Provider default" or one of its models.
+  const voiceModelsOf = (p) => ((catalog.voiceModels ?? {})[p] ?? []).filter((m) => m != null);
+  const voiceModels = voiceModelsOf(voiceProvider);
+  const voice = voices.find((v) => v.id === stored.voiceId);
+  const lang = voice != null ? voice.lang : stored.lang === "en" ? "en" : "es";
+  const set = (patch) => saveCall({ bots: { [bot.id]: patch } });
+  const savedInstr = typeof stored.instructions === "string" ? stored.instructions : "";
+  if (callUi.instr[bot.id] == null) {
+    callUi.instr[bot.id] = deps.ctx.CreateEditor(savedInstr);
+    callUi.instrSaved[bot.id] = savedInstr;
+  }
+  const editor = callUi.instr[bot.id];
+  const noKey = (id) => (available[id] === false ? " " + deps.t("call.provider.noKey") : "");
+  const voiceProviderOptions = CALL_VOICE_PROVIDERS.map((id) => ({ value: id, label: deps.t("call.voiceProvider." + id) + noKey(id) }));
+  const pickVoiceProvider = (next) => {
+    const id = CALL_VOICE_PROVIDERS.includes(next) ? next : "fish";
+    const patch = { provider: id };
+    // ElevenLabs offers fewer voices: keep the voice when the new provider has it, else its first voice in this language.
+    const list = voicesOf(id);
+    if (stored.voiceId && !list.some((v) => v.id === stored.voiceId)) {
+      const first = list.find((v) => v.lang === lang);
+      patch.voiceId = first != null ? first.id : "";
+    }
+    // The voice model belongs to its provider: a model the new provider doesn't have goes back to its default.
+    if (stored.voiceModel && !voiceModelsOf(id).some((m) => (typeof m === "string" ? m : m.id) === stored.voiceModel)) {
+      patch.voiceModel = "";
+    }
+    set(patch);
+  };
+  const voiceOptions = [{ value: "", label: deps.t("call.voice.default") }];
+  for (const v of voices) {
+    if (v.lang === lang) {
+      voiceOptions.push({ value: v.id, label: v.name + (typeof v.desc === "string" ? " · " + v.desc : "") });
+    }
+  }
+  const VOICE_MODEL_LABELS = {
+    eleven_v4_turbo: "v4 Turbo",
+    eleven_v4: "v4",
+    eleven_v3_conversational: "v3 Conversational",
+    eleven_flash_v2_5: "Flash v2.5",
+    eleven_turbo_v2_5: "Turbo v2.5",
+    eleven_multilingual_v2: "Multilingual v2",
+    "gpt-realtime-2.1": "Realtime 2.1",
+    "gpt-realtime-2.1-mini": "Realtime 2.1 mini",
+    "gpt-realtime-1.5": "Realtime 1.5",
+    "gpt-realtime-mini": "Realtime mini",
+    "gpt-live-1.1": "Live 1.1",
+    "gpt-live-1": "Live 1",
+  };
+  const VOICE_MODEL_DEFAULT = { fish: "s3-pro", elevenlabs: "Agent", openai: "Realtime 2.1", grok: "grok-voice-3.0" };
+  const defaultHint = VOICE_MODEL_DEFAULT[voiceProvider];
+  const voiceModelOptions = [{ value: "", label: defaultHint ? `${deps.t("call.voiceModel.default")} (${defaultHint})` : deps.t("call.voiceModel.default") }];
+  for (const m of voiceModels) {
+    const id = typeof m === "string" ? m : typeof m.id === "string" ? m.id : "";
+    if (id !== "" && !voiceModelOptions.some((o) => o.value === id)) {
+      const rawLabel = typeof m === "string" ? m : typeof m.name === "string" && m.name !== "" ? m.name : id;
+      voiceModelOptions.push({ value: id, label: VOICE_MODEL_LABELS[id] ?? rawLabel });
+    }
+  }
+  if (typeof stored.voiceModel === "string" && stored.voiceModel !== "" && !voiceModelOptions.some((o) => o.value === stored.voiceModel)) {
+    voiceModelOptions.push({ value: stored.voiceModel, label: VOICE_MODEL_LABELS[stored.voiceModel] ?? stored.voiceModel });
+  }
+  const modelOptions = [{ value: "", label: deps.t("call.model.default") }];
+  for (const m of catalog.models ?? []) {
+    if (typeof m === "string") {
+      modelOptions.push({ value: m, label: m });
+    }
+  }
+  if (typeof stored.model === "string" && stored.model !== "" && !modelOptions.some((o) => o.value === stored.model)) {
+    modelOptions.push({ value: stored.model, label: stored.model });
+  }
+  const voiceSelect = ui.select({ key: bot.id + ":voice", value: voice != null ? voice.id : "", options: voiceOptions, onChange: (event) => set({ voiceId: event.value ?? "" }) });
+  const trying = callUi.trying[bot.id] === true;
+  const playing = callUi.playingBot === bot.id;
+  // "Default voice" plays the voice the call would pick for this bot (the server knows it).
+  // Pressing again while loading/playing stops the sample immediately.
+  const voiceControl = typeof deps.call.previewVoice === "function"
+    ? ui.row({ gap: 6, align: "center" }, [
+        voiceSelect,
+        ui.iconButton({
+          key: bot.id + ":tryVoice",
+          icon: playing ? "stop" : "play",
+          label: deps.t(playing ? "call.voice.try.stop" : trying ? "call.voice.try.loading" : "call.voice.try"),
+          help: deps.t(playing ? "call.voice.try.stop" : trying ? "call.voice.try.loading" : "call.voice.try"),
+          variant: playing ? "neutral" : "ghost",
+          size: "small",
+          disabled: !playing && !trying && available[voiceProvider] === false,
+          onPress: () => tryVoice(bot, voiceProvider, voice != null ? voice.id : ""),
+        }),
+      ])
+    : voiceSelect;
+
+  // Each setting gets its own native ui.settingsRow inside a dedicated settingsList for this bot:
+  // keeps titles, descriptions, dividers and right-aligned controls aligned with Rune's Settings chrome.
+  return ui.settingsList({ title: deps.t("call.settings.botTitle", { name: bot.name }) }, [
+    ui.settingsRow(
+      { id: bot.id + "-call-voiceProvider", title: deps.t("call.voiceProvider"), description: deps.t("call.brain." + voiceProvider) },
+      ui.select({ key: bot.id + ":voiceProvider", value: voiceProvider, options: voiceProviderOptions, onChange: (event) => pickVoiceProvider(event.value) }),
+    ),
+    ui.settingsRow(
+      { id: bot.id + "-call-lang", title: deps.t("call.language") },
+      ui.select({
+        key: bot.id + ":lang",
+        value: lang,
+        options: [{ value: "es", label: deps.t("call.language.es") }, { value: "en", label: deps.t("call.language.en") }],
+        onChange: (event) => {
+          // The voice decides the language on the call: switching language picks that language's first voice.
+          const next = event.value === "en" ? "en" : "es";
+          const first = voices.find((v) => v.lang === next);
+          set({ lang: next, voiceId: first != null ? first.id : "" });
+        },
+      }),
+    ),
+    ui.settingsRow({ id: bot.id + "-call-voice", title: deps.t("call.voice.which") }, voiceControl),
+    ui.settingsRow(
+      { id: bot.id + "-call-voiceModel", title: deps.t("call.voiceModel") },
+      ui.select({
+        key: bot.id + ":voiceModel",
+        value: stored.voiceModel ?? "",
+        options: voiceModelOptions,
+        onChange: (event) => set({ voiceModel: event.value ?? "" }),
+      }),
+    ),
+    ui.settingsRow(
+      { id: bot.id + "-call-model", title: deps.t("call.model") },
+      ui.select({ key: bot.id + ":model", value: stored.model ?? "", options: modelOptions, onChange: (event) => set({ model: event.value ?? "" }) }),
+    ),
+    ui.settingsRow(
+      { id: bot.id + "-call-instr", title: deps.t("call.instructions"), description: deps.t("call.instructions.placeholder") },
+      ui.col({ gap: 6, w: 320 }, [
+        Panel.multilineField(view, bot.id + ":callInstr", editor, 80, deps.t("call.instructions.placeholder")),
+        ui.row({ key: bot.id + ":instrButtons", gap: 6, justify: "end" }, [
+          ui.button({
+            text: deps.t("call.instructions.reset"),
+            variant: "ghost",
+            size: "small",
+            onPress: () => {
+              editor.SetText("");
+              set({ instructions: "" });
+            },
+          }),
+          ui.button({ text: deps.t("call.instructions.save"), variant: "neutral", size: "small", onPress: () => set({ instructions: editor.Text() }) }),
+        ]),
+      ]),
+    ),
+  ]);
+}
+
+// An agent id row: a dropdown of the account's agents by name. The paste field stays as the fallback when the list
+// can't be had (no key, an error, no agents) and behind "Enter id manually".
+function agentControls(name, pasteControls, clearButton) {
+  const provider = CALL_AGENT_ROWS[name];
+  const state = callUi.agents[provider];
+  if (state == null) {
+    // Mark pending synchronously so concurrent renders don't queue duplicate timers.
+    callUi.agents[provider] = { loading: true, ok: false, reason: null, list: [], current: null };
+    setTimeout(() => {
+      callUi.agents[provider] = null;
+      loadAgents(provider);
+    }, 0);
+  }
+  const loading = state == null || state.loading;
+  const refresh = ui.iconButton({
+    key: "refresh",
+    icon: "refresh",
+    label: deps.t("call.agents.refresh"),
+    help: deps.t("call.agents.refresh"),
+    variant: "ghost",
+    size: "small",
+    disabled: loading,
+    onPress: () => loadAgents(provider),
+  });
+  const manual = callUi.manual[name] === true;
+  const toggle = (on) => {
+    callUi.manual[name] = on;
+    deps.changed.Fire();
+  };
+  const status = (text) => ui.row({ key: "status", gap: 6, align: "center" }, [ui.text(text, { size: 12, color: "text-weak", grow: 1 }), refresh]);
+  if (loading) {
+    return [status(deps.t("call.agents.loading"))].concat(pasteControls);
+  }
+  if (!state.ok) {
+    return [status(state.reason ?? "")].concat(pasteControls);
+  }
+  if (manual) {
+    return pasteControls.concat([
+      ui.row({ key: "mode", gap: 6, justify: "end" }, [ui.button({ key: "list", text: deps.t("call.agents.pick"), variant: "ghost", size: "small", onPress: () => toggle(false) })]),
+    ]);
+  }
+  const current = state.current;
+  const options = state.list.map((a) => ({ value: a.id, label: a.name }));
+  if (current != null && !options.some((o) => o.value === current)) {
+    options.unshift({ value: current, label: deps.t("call.agents.unknown", { id: current.slice(0, 4) + "\u2026" }) });
+  }
+  return [
+    ui.row({ key: "pick", gap: 6, align: "center" }, [
+      ui.select({
+        key: "agent-" + name,
+        value: current ?? "",
+        placeholder: deps.t("call.agents.choose"),
+        options,
+        grow: 1,
+        disabled: callUi.busy[name] === true,
+        onChange: (event) => {
+          if (typeof event.value === "string" && event.value !== "" && event.value !== current) {
+            saveKey(name, event.value);
+          }
+        },
+      }),
+      refresh,
+    ]),
+    ui.row({ key: "buttons", gap: 6, justify: "end" }, [
+      ui.button({ key: "manual", text: deps.t("call.agents.manual"), variant: "ghost", size: "small", onPress: () => toggle(true) }),
+      clearButton(),
+    ]),
+  ];
+}
+
+function callSections() {
+  if (deps.call == null) {
+    return [];
+  }
+  if (!callUi.loaded) {
+    if (!callUi.loading) {
+      setTimeout(loadCall, 0);
+    }
+    return [ui.settingsList({ title: deps.t("call.keys.title") }, [ui.settingsRow({ id: "callLoading", title: deps.t("call.settings.loading") })])];
+  }
+  if (callUi.settings == null) {
+    return [ui.settingsList({ title: deps.t("call.keys.title") }, [ui.settingsRow({ id: "callError", title: deps.t("call.settings.unavailable"), description: callUi.error ?? "" }, ui.button({
+      text: deps.t("call.embed.retry"),
+      variant: "neutral",
+      onPress: () => {
+        callUi.loaded = false;
+        callUi.agents = {};
+        loadCall();
+      },
+    }))])];
+  }
+  const keyRows = [];
+  let setCount = 0;
+  for (const name of CALL_KEYS) {
+    if (callUi.keyEditors[name] == null) {
+      callUi.keyEditors[name] = deps.ctx.CreateEditor("");
+    }
+    const editor = callUi.keyEditors[name];
+    const isSet = callUi.keys != null && callUi.keys[name] === true;
+    if (isSet) {
+      setCount += 1;
+    }
+    const save = () => {
+      const value = Model.trim(editor.Text());
+      if (value !== "") {
+        saveKey(name, value);
+      }
+    };
+    const isAgent = CALL_AGENT_ROWS[name] != null;
+    // A factory: Rune places a node only once, and the agent rows show Clear both in the paste row and the list row.
+    const clearButton = () => ui.button({ key: "clear", text: deps.t("call.keys.clear"), variant: "ghost", size: "small", disabled: !isSet || callUi.busy[name] === true, onPress: () => saveKey(name, null) });
+    const pasteControls = [
+      ui.field({ key: "key-" + name, editor, secure: true, w: "full", placeholder: deps.t(isAgent ? "call.agents.placeholder" : "call.keys.placeholder"), onSubmit: save }),
+      ui.row({ key: "buttons", gap: 6, justify: "end" }, [
+        clearButton(),
+        ui.button({ key: "save", text: deps.t("call.keys.save"), variant: "contrast", size: "small", loading: callUi.busy[name] === true, onPress: save }),
+      ]),
+    ];
+    // Native semantic status line: green "Set" when configured, muted when unset.
+    const statusLine = ui.row({ key: "status-" + name, gap: 6, align: "center" }, [
+      ui.box({ w: 6, h: 6, radius: 3, fill: isSet ? "status-success" : "text-weaker" }),
+      ui.text(deps.t(isSet ? "call.keys.set" : "call.keys.notSet"), {
+        size: 12,
+        weight: isSet ? "medium" : "regular",
+        color: isSet ? "status-success" : "text-weaker",
+      }),
+    ]);
+    const controls = [statusLine].concat(isAgent ? agentControls(name, pasteControls, clearButton) : pasteControls);
+    keyRows.push(ui.settingsRow({
+      id: "key-" + name,
+      title: deps.t("call.key." + name),
+      description: name,
+    }, ui.col({ gap: 6, w: 320 }, controls)));
+  }
+  const options = callUi.settings.options ?? {};
+  const optionRows = CALL_OPTIONS.map((name) => ui.settingsRow({ id: "opt-" + name, title: deps.t("call.option." + name), description: deps.t("call.option." + name + ".description") }, ui.switch({
+    key: "opt-" + name,
+    checked: options[name] === true,
+    label: deps.t("call.option." + name),
+    onChange: (event) => saveCall({ options: { [name]: event.checked === true } }),
+  })));
+  return [
+    ui.settingsList({ title: deps.t("call.options.title") }, optionRows),
+    ui.settingsList(
+      { title: deps.t("call.keys.titleCount", { set: setCount, total: CALL_KEYS.length }) },
+      [ui.settingsRow({ id: "keysNote", title: deps.t("call.keys.note") })].concat(keyRows),
+    ),
+  ];
+}
+
 function settings(view, _props) {
+  deps.changed.Version();
   const prefs = deps.getPrefs();
   const list = sortedBots();
   const dialog = deps.ctx.GetService("Dialog");
   const canConfirm = typeof dialog.ConfirmAsync === "function";
   const botRows = [];
+  let openCallSection = null;
   for (const bot of list) {
     const status = deps.statusOf(bot);
     const [faceAvatar, faceColor] = avatarAndColor(bot);
@@ -927,10 +1470,42 @@ function settings(view, _props) {
             destructive: true,
           });
           if (ok) {
+            if (callUi.openBotId === bot.id) {
+              callUi.openBotId = null;
+            }
             await deps.removeBot(bot);
           }
         },
       }));
+    }
+    // Single-open accordion: only one bot's call settings can be open at a time so the page stays unambiguous.
+    const callReady = deps.call != null && callUi.settings != null;
+    if (callReady) {
+      const open = callUi.openBotId === bot.id;
+      const storedCall = (callUi.settings.bots ?? {})[bot.id] ?? {};
+      const storedProv = CALL_PROVIDERS.includes(storedCall.provider) ? storedCall.provider : "fish";
+      const voiceProvLabel = deps.t("call.voiceProvider." + callVoiceOf(storedProv));
+      buttons.splice(
+        1,
+        0,
+        ui.text(voiceProvLabel, { key: "voiceProv", size: 11, color: "text-weak" }),
+        ui.button({
+          text: deps.t(open ? "call.settings.hide" : "call.settings.toggle"),
+          variant: open ? "primary" : "ghost",
+          icon: "call-phone",
+          onPress: () => {
+            const nextId = open ? null : bot.id;
+            if (callUi.playingBot != null && callUi.playingBot !== nextId) {
+              stopTryVoice();
+            }
+            callUi.openBotId = nextId;
+            deps.changed.Fire();
+            if (nextId != null) {
+              loadCall(); // pick up changes made in the call page since the last read
+            }
+          },
+        }),
+      );
     }
     botRows.push(ui.settingsRow({
       id: bot.id,
@@ -941,11 +1516,23 @@ function settings(view, _props) {
         agent: bot.agentId,
       }),
     }, ui.row({ gap: 6, align: "center" }, buttons)));
+    if (callReady && callUi.openBotId === bot.id) {
+      openCallSection = callBotSection(view, bot);
+    }
   }
   if (botRows.length === 0) {
     botRows.push(ui.settingsRow({ id: "none", title: deps.t("settings.none") }));
   }
   botRows.push(ui.settingsRow({ id: "new", title: deps.t("new.title"), description: deps.t("new.description") }, ui.row({ gap: 6 }, [
+    ui.button({
+      text: deps.t("template.import"),
+      variant: "neutral",
+      onPress: async () => {
+        if (typeof deps.importTemplate === "function") {
+          await deps.importTemplate();
+        }
+      },
+    }),
     ui.button({
       text: deps.t("new.create"),
       variant: "primary",
@@ -994,6 +1581,7 @@ function settings(view, _props) {
   }
   return ui.col({ gap: 14, pad: 16 }, [
     ui.settingsList({ title: deps.t("settings.bots") }, botRows),
+    ...(openCallSection != null ? [openCallSection] : []),
     ui.settingsList({ title: deps.t("workspace.title") }, [
       ui.settingsRow({ id: "root", title: deps.t("workspace.title"), description: deps.t("workspace.description") }, ui.col({ gap: 8, w: 320 }, [
         ui.field({ key: "botsRoot", editor: rootEditor, w: "full", placeholder: deps.t("workspace.placeholder"), onSubmit: saveRoot }),
@@ -1042,6 +1630,7 @@ function settings(view, _props) {
     ui.settingsList({ title: deps.t("settings.avatars") }, [
       ui.settingsRow({ id: "gallery", title: deps.t("settings.avatars"), description: deps.t("settings.avatars.description") }, gallery()),
     ]),
+    ...callSections(),
   ]);
 }
 

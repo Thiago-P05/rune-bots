@@ -55,7 +55,7 @@ Origen: https://github.com/anak1n-twelf/rune-bots (última release)
 Destino: %APPDATA%\rune-opencode\plugins\bots
 
 1. Consulta la última release con la API de GitHub. Elige el asset bots-*.zip y descárgalo a una carpeta temporal.
-2. Comprueba que el zip contiene bots/plugin.toml y bots/init.luau, y lee la versión de plugin.toml.
+2. Comprueba que el zip contiene bots/plugin.toml, bots/init.js y bots/init.luau, y lee la versión de plugin.toml.
 3. Si el destino existe y es un junction o reparse point, para y avísame: es un checkout de desarrollo y debo
    actualizarlo con git pull. No lo reemplaces.
 4. Si el destino existe como carpeta normal, cópialo antes a %APPDATA%\rune-opencode\plugin-backups\bots-<fecha>.
@@ -122,6 +122,25 @@ marca `[Routine: …]` que el editor oculta y que impide que ese turno enseñe m
 escudo, conejo, cámara, paleta, sombrero de bruja, mando, mancuerna, taza, bombilla, chat, brote, regadera, toro, huevo,
 lupa y pincel. Cada uno con idle, pensando, trabajando, esperando, bloqueado y terminado; la animación se pausa cuando la
 ventana pierde el foco.
+
+## Contexto que cabe
+
+- **Compact now** resume la parte antigua del chat (y el bot también compacta solo cuando la ventana llega ~65 % en reposo).
+- **Open work** (`topics/open-work.md`) y **Handoff** (`topics/handoff.md`) permiten empezar una nueva conversación sin
+  perder tareas pendientes ni contexto, manteniendo la memoria intacta.
+
+## Llamadas de voz
+
+Los bots pueden mantener llamadas de voz en tiempo real mediante **Fish Audio**, **OpenAI** (Realtime y GPT-Live),
+**ElevenLabs Agents** o **Grok / xAI**, con delegación opcional (`think_with_opencode`) a la sesión real del bot en
+OpenCode. Inicia una llamada desde el icono verde de teléfono, la paleta de comandos o pidiéndoselo al bot (`bots_call`).
+Las cuatro vías son **sin túnel**: el proveedor ejecuta `think_with_opencode` como **Client Tool** en la página, sobre
+el canal en tiempo real; la página llama al servidor local y la respuesta vuelve por el mismo canal. Así una llamada
+solo necesita la clave del proveedor: ni URL pública ni puerto expuesto.
+
+- **Guía de configuración para agentes de OpenCode y usuarios:** [`call/AGENT_SETUP_GUIDE.es.md`](call/AGENT_SETUP_GUIDE.es.md) ([English](call/AGENT_SETUP_GUIDE.md))
+- **Guía paso a paso para Fish Audio:** [`call/GUIA.md`](call/GUIA.md) ([English](call/GUIDE.md)) · **Notas standalone:** [`call/README.md`](call/README.md)
+- **Requisito para llamadas de voz:** Node.js 20+ (se recomienda 22+ para descubrimiento de bots con `node:sqlite`).
 
 ## Compatibilidad
 

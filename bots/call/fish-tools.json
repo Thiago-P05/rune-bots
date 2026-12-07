@@ -1,0 +1,23 @@
+{
+  "_note": "Create these 2 webhook tools in Fish (Tools), attach to your agent, publish. Replace TUNNEL_HOST and the token. project_key enum must match projects.json.",
+  "tools": [
+    {
+      "tool_type": "webhook", "name": "run_opencode_task",
+      "description": "Ask OpenCode, the coding assistant, to do a task in an approved project. Confirm project and task wording with the caller first. It runs in the background; tell the caller the task number.",
+      "parameters": { "type": "object", "properties": { "task": { "type": "string", "minLength": 1 }, "project_key": { "type": "string", "enum": ["fish-call"] } }, "required": ["task", "project_key"], "additionalProperties": false },
+      "parameter_mode": "strict", "method": "POST", "url": "https://TUNNEL_HOST/fish/tools/run_opencode_task",
+      "body_template": "{ \"task\": \"{{task}}\", \"project_key\": \"{{project_key}}\", \"fish_session_id\": \"{{system.session_id}}\" }",
+      "headers": [{ "name": "Authorization", "value": "Bearer BRIDGE_TOOL_TOKEN", "kind": "authorization_bearer" }],
+      "execution_mode": "blocking", "timeout_seconds": 15, "error_handling": "passthrough"
+    },
+    {
+      "tool_type": "webhook", "name": "opencode_status",
+      "description": "Check whether an OpenCode task is running, done or failed, and read its short result. Use the task number.",
+      "parameters": { "type": "object", "properties": { "task_ref": { "type": "string", "minLength": 1 } }, "required": ["task_ref"], "additionalProperties": false },
+      "method": "POST", "url": "https://TUNNEL_HOST/fish/tools/opencode_status",
+      "body_template": "{ \"task_ref\": \"{{task_ref}}\", \"fish_session_id\": \"{{system.session_id}}\" }",
+      "headers": [{ "name": "Authorization", "value": "Bearer BRIDGE_TOOL_TOKEN", "kind": "authorization_bearer" }],
+      "execution_mode": "blocking", "timeout_seconds": 15, "error_handling": "passthrough"
+    }
+  ]
+}

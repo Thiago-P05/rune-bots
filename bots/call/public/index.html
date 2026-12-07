@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>rune-call</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<!--
+  DISEÑO (Claude). Contrato para app.js / botavatar.js: ver ../DESIGN.md.
+  Estado del teléfono: #phone[data-state="idle|connecting|connected"]
+  Estado del agente:   #phone[data-agent="idle|listening|thinking|speaking"]
+  Color del bot:       #phone style="--bot:#hex"
+-->
+<div class="phone" id="phone" data-state="idle" data-agent="idle" style="--bot:#2b2b33">
+
+  <!-- Escena de fondo: bokeh teñido con el color del bot -->
+  <div class="scene" aria-hidden="true">
+    <span class="bokeh b1"></span><span class="bokeh b2"></span><span class="bokeh b3"></span>
+    <span class="bokeh b4"></span><span class="bokeh b5"></span>
+    <div class="floor"></div><div class="vignette"></div>
+  </div>
+
+  <!-- Barra superior -->
+  <header class="topbar">
+    <button class="glass-btn" id="close" aria-label="Hang up and close">
+      <svg viewBox="0 0 16 16"><path d="M4.5 11.5L8 8M8 8L11.5 4.5M8 8L4.5 4.5M8 8L11.5 11.5" stroke-linecap="round"/></svg>
+    </button>
+    <div class="call-meta">
+      <span class="call-name" id="botName">Fuzzy Nyx</span>
+      <span class="call-sub"><span class="live-dot"></span><span id="timer">Universe Commander</span></span>
+    </div>
+    <button class="glass-btn" id="settings" aria-label="Brain and model">
+      <svg viewBox="0 0 16 16"><path d="M1.5 11V5L8 1L14.5 5V11L8 15L1.5 11Z" stroke-linecap="round" stroke-linejoin="round"/><path d="M10.5 8C10.5 9.38071 9.38071 10.5 8 10.5C6.61929 10.5 5.5 9.38071 5.5 8C5.5 6.61929 6.61929 5.5 8 5.5C9.38071 5.5 10.5 6.61929 10.5 8Z"/></svg>
+    </button>
+  </header>
+
+  <!-- Subtítulo flotante (última frase del agente) -->
+  <section class="caption" id="caption">
+    <p class="caption-text" id="captionText">Hi, I'm Fuzzy Nyx. Tap the green button to call me.</p>
+    <div class="caption-tools">
+      <button class="tool" id="toggleCaption" aria-label="Hide captions">
+        <svg viewBox="0 0 16 16"><path d="M8 9.5V11.5M13 7.70453C12.3728 8.24287 11.6002 8.73156 10.6609 9.06269C9.8902 9.33437 9.00721 9.5 8 9.5M8 9.5C6.99279 9.5 6.1098 9.33437 5.33912 9.06269M10.6609 9.06269L11.5 11M5.33912 9.06269L4.5 11M1.5 6C1.86147 6.5422 2.3536 7.14974 3 7.70453C3.62725 8.24287 4.39976 8.73156 5.33912 9.06269M14.5 6C14.1385 6.5422 13.6464 7.14974 13 7.70453M13 7.70453L14.5 9.06269M3 7.70453L1.5 9.06269" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <button class="tool" id="speaker" aria-label="Mute speaker">
+        <svg viewBox="0 0 16 16"><path d="M2 6H4.75L8.5 3V13L4.75 10H2V6Z" stroke-linejoin="round"/><path d="M11 5.5C12.1 6.6 12.1 9.4 11 10.5M13 3.75C15 5.8 15 10.2 13 12.25" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+  </section>
+
+  <!-- Escenario: espectro de audio (spectrum.js) -->
+  <main class="stage">
+    <div class="halo"></div>
+    <canvas class="spectrum" id="spectrum" aria-hidden="true"></canvas>
+    <div class="state-pill" id="stateLabel">Ready to call</div>
+  </main>
+
+  <!-- Acciones laterales -->
+  <aside class="side">
+    <button class="glass-btn side-btn" id="answersBtn" aria-label="Conversation">
+      <svg viewBox="0 0 16 16"><path d="M1.5 2.5V10.5H5.5L8 13.5L10.5 10.5H14.5V2.5H1.5Z" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span class="badge" id="answersBadge" hidden>0</span>
+    </button>
+  </aside>
+
+  <!-- Dock inferior -->
+  <footer class="dock">
+    <button class="glass-btn dock-side" id="mute" aria-label="Mute microphone" disabled>
+      <svg viewBox="0 0 16 16"><rect x="6" y="1.5" width="4" height="7.5" rx="2"/><path d="M3.5 7.5A4.5 4.5 0 0 0 12.5 7.5M8 12V14.5M5.5 14.5H10.5" stroke-linecap="round"/></svg>
+    </button>
+    <div class="call-wrap">
+      <span class="call-hint" id="callHint">Tap to call</span>
+      <button class="call-btn" id="call" aria-label="Call">
+        <svg class="i-call" viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1 1 .4 1.9.7 2.8a2 2 0 0 1-.5 2.1L8 9.9a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.8.7a2 2 0 0 1 1.7 2z"/></svg>
+        <svg class="i-hang" viewBox="0 0 24 24"><path d="M3.7 14.6l2.1-1.6a2 2 0 0 0 .7-2.1l-.4-1.4a14 14 0 0 1 11.8 0l-.4 1.4a2 2 0 0 0 .7 2.1l2.1 1.6a2 2 0 0 0 2.6-.2l.7-.8a2 2 0 0 0 0-2.7C20.9 8.2 16.7 6 12 6S3.1 8.2.4 10.9a2 2 0 0 0 0 2.7l.7.8a2 2 0 0 0 2.6.2z"/></svg>
+      </button>
+    </div>
+    <button class="bot-chip" id="botChip" aria-label="Change bot">
+      <span class="chip-avatar" id="chipAvatar"></span>
+      <span class="chip-dot"></span>
+    </button>
+  </footer>
+
+  <!-- Hoja: selector de bot -->
+  <div class="sheet" id="botSheet" hidden>
+    <div class="sheet-grab"></div>
+    <h2>Choose a bot</h2>
+    <ul class="bot-list" id="botList">
+      <!-- app.js genera filas:
+      <li><button class="bot-row" data-id="bot-fuzzy-nyx" aria-current="true">
+        <span class="row-avatar"></span>
+        <span class="row-text"><b>Fuzzy Nyx</b><small>Universe Commander</small></span>
+        <span class="row-model">hy4-flash</span></button></li> -->
+    </ul>
+  </div>
+
+  <!-- Hoja: cerebro (proveedor + modelo) -->
+  <div class="sheet" id="brainSheet" hidden>
+    <div class="sheet-grab"></div>
+    <h2>Brain &amp; voice</h2>
+    <!-- Proveedor guardado = voz + quién habla: fish+provider=fish, fish+opencode=opencode, elevenlabs, openai -->
+    <div class="field"><span>Voice</span>
+      <div class="segmented four" role="radiogroup" id="voiceProvider" aria-label="Voice">
+        <button role="radio" data-value="fish" aria-checked="true">🐟 Fish Audio</button>
+        <button role="radio" data-value="elevenlabs" aria-checked="false">🟣 ElevenLabs</button>
+        <button role="radio" data-value="openai" aria-checked="false">🟢 OpenAI</button>
+        <button role="radio" data-value="grok" aria-checked="false">Grok</button>
+      </div>
+    </div>
+    <label class="field"><span id="modelLabel">Model that thinks</span>
+      <select id="model"></select>
+    </label>
+    <p class="hint" id="brainHint">Gemma handles the conversation; the bot's model thinks through long answers and leaves them in the chat.</p>
+
+    <!-- Voz e instrucciones: se guardan por bot y viajan como overrides de la sesión -->
+    <div class="segmented" role="radiogroup" id="lang">
+      <button role="radio" data-value="en" aria-checked="false">🇬🇧 English</button>
+      <button role="radio" data-value="es" aria-checked="true">🇪🇸 Spanish</button>
+    </div>
+    <label class="field"><span>Voice of <b id="voiceBot">this bot</b></span>
+      <span class="voice-row">
+        <select id="voice"></select>
+        <button type="button" class="glass-btn" id="voicePlay" aria-label="Play voice sample">
+          <svg viewBox="0 0 16 16"><path d="M4.5 3L12.5 8L4.5 13V3Z" stroke-linejoin="round"/></svg>
+        </button>
+      </span>
+    </label>
+    <label class="field"><span>Voice model</span><select id="voiceModel"></select></label>
+    <label class="field"><span>Instructions</span>
+      <textarea id="instr" rows="3" maxlength="2000" placeholder="How this bot speaks and what it does…"></textarea>
+    </label>
+    <button type="button" class="link-btn" id="instrReset">Reset instructions</button>
+  </div>
+
+  <!-- Hoja: conversación + respuestas largas -->
+  <div class="sheet sheet-tall" id="chatSheet" hidden>
+    <div class="sheet-grab"></div>
+    <div class="sheet-head">
+      <h2>Conversation</h2>
+      <button type="button" class="sheet-close" id="chatClose" aria-label="Close conversation">
+        <svg viewBox="0 0 16 16"><path d="M4.5 11.5L8 8M8 8L11.5 4.5M8 8L4.5 4.5M8 8L11.5 11.5" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="log" id="log" aria-live="polite">
+      <p class="log-empty" id="logEmpty">No messages yet. Start a call to see live transcripts and long answers here.</p>
+      <!-- .b.agent / .b.you / .b.sys / .b.ans (.ah cabecera + .at texto) -->
+    </div>
+    <form class="composer" id="txt">
+      <input id="msg" placeholder="Message the agent…" autocomplete="off" disabled>
+      <button aria-label="Send" disabled><svg viewBox="0 0 16 16"><path d="M8 12.5V3.5M11.5 7L8 3.5L4.5 7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+    </form>
+  </div>
+  <div class="scrim" id="scrim" hidden></div>
+</div>
+<script type="module" src="app.mjs"></script>
+</body>
+</html>

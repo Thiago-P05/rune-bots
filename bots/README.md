@@ -97,6 +97,19 @@ shield, bunny, camera, palette, witch hat, controller, barbell, mug, light bulb,
 magnifier and paint brush. Each one has idle, thinking, working, waiting, blocked and done states, with solid, glass,
 metal, flat and fuzzy materials, and the animation pauses when the window loses focus.
 
+### Real-time voice calls
+
+Bots can hold real-time voice calls through **Fish Audio**, **OpenAI** (Realtime & GPT-Live), **ElevenLabs Agents**, or
+**Grok / xAI**, with optional `think_with_opencode` delegation to the bot's real OpenCode session (tools, skills, and
+memory). Start a call from the green phone pill, the command palette, or by asking the bot (`bots_call`).
+
+- **Setup guide for OpenCode agents & users:** [`call/AGENT_SETUP_GUIDE.md`](call/AGENT_SETUP_GUIDE.md) ([Español](call/AGENT_SETUP_GUIDE.es.md))
+- **Fish Audio step-by-step:** [`call/GUIDE.md`](call/GUIDE.md) ([Español](call/GUIA.md)) · **Standalone notes:** [`call/README.md`](call/README.md)
+- **Zero tunnel for every provider:** the four run `think_with_opencode` as a **Client Tool** inside the page, over the
+  call's own real-time channel. The provider asks the page for the answer, the page reaches the loopback server, so a
+  call needs only the provider key: no public URL and no exposed port.
+- **Requirement for voice calls:** Node.js 20+ (22+ recommended for `node:sqlite` bot discovery).
+
 ## Installation
 
 **Requirements**

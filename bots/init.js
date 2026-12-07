@@ -5,12 +5,22 @@ const Utf8 = require("./utf8");
 
 const plugin = require("@opencode/plugin");
 const Model = require("./model");
+const Routines = require("./routines");
 const Chat = require("./chat");
 const View = require("./view");
 const Avatar = require("./avatar");
 const AgentFile = require("./agentfile");
 const Workspace = require("./workspace");
 const Team = require("./team");
+
+// The phone feature in call/ is internal and optional: a missing folder, a broken module or an older host leaves the
+// plugin exactly as it was (the .luau tree has no call feature on purpose).
+let Call = null;
+try {
+	Call = require("./call/plugin");
+} catch (e) {
+	Call = null;
+}
 
 const PANEL = "bots";
 
@@ -69,7 +79,22 @@ module.exports = plugin.defineWindow((ctx) => {
 		return i18n.T(key, args);
 	}
 
-	const deps = { server, toast, t, models };
+	// Everything the call feature says goes to one place: the host log, prefixed so a line is easy to find. Console may
+	// be absent, so the read is guarded. Never given a secret: the bridge token is logged by length only.
+	function logCall(message) {
+		try {
+			const con = ctx.GetService("Console");
+			if (con != null && typeof con.Warn === "function") {
+				con.Warn("bots call: " + message);
+			}
+		} catch (e) {
+			// No Console service: nothing else to write to.
+		}
+	}
+
+	const deps = { server, toast, t, models, log: logCall };
+	// The optional call feature (call/): created below, after every helper it needs exists.
+	let call = null;
 	const bots = store.Value("bots", {});
 	const prefs = store.Value("prefs", { sidebarSize: "medium", followPointer: true, defaultMaterial: "solid", recent: [] });
 	const changed = ctx.CreateSignal();
@@ -159,6 +184,62 @@ module.exports = plugin.defineWindow((ctx) => {
 		nextPrefs[key] = value;
 		prefs.Set(nextPrefs);
 		changed.Fire();
+	}
+
+	// The call server's bridge token, made once per window: it goes in front of the OpenCode tools the server exposes.
+	// Provider keys are not here any more: they live in call/.env, which the server loads itself when it starts.
+	let bridgeToken = "";
+
+	// The host's own random id. Measured builds answer with nothing usable (no string at all, or one shorter than the 16
+	// characters the server wants), so the value is checked rather than trusted: up to four are joined, each stripped to
+	// [A-Za-z0-9], and only 16 or more are accepted.
+	function hostToken() {
+		let id = "";
+		for (let attempt = 0; attempt < 4; attempt++) {
+			let part = null;
+			try {
+				part = system.RandomId();
+			} catch (e) {
+				part = null;
+			}
+			if (typeof part === "string") {
+				id += part.replace(/[^A-Za-z0-9]/g, "");
+			}
+			if (id.length >= 16) {
+				break;
+			}
+		}
+		return id;
+	}
+
+	// 24 random hex characters plus the clock's low bits: 32 characters, the shape the server expects, and nothing that
+	// came from a provider key.
+	function fallbackToken() {
+		let hex = "";
+		while (hex.length < 24) {
+			hex += Math.floor(Math.random() * 0x100000000)
+				.toString(16)
+				.padStart(8, "0");
+		}
+		return (hex.slice(0, 24) + Date.now().toString(16).slice(-8)).slice(0, 32);
+	}
+
+	function getBridgeToken() {
+		if (bridgeToken === "") {
+			let token = "";
+			try {
+				token = hostToken();
+			} catch (e) {
+				token = "";
+			}
+			if (token.length < 16) {
+				token = fallbackToken();
+			}
+			bridgeToken = token;
+			// Length only, never the token itself: this is the shared host log.
+			deps.log("bridge token length " + String(bridgeToken.length));
+		}
+		return bridgeToken;
 	}
 
 	function selectedBot() {
@@ -297,7 +378,9 @@ module.exports = plugin.defineWindow((ctx) => {
 				bot = copy;
 			}
 		}
-		return await AgentFile.write(process, bot, getPrefs().mainBot === bot.id);
+		return await AgentFile.write(process, bot, getPrefs().mainBot === bot.id, {
+			call: call != null && call.available() === true,
+		});
 	}
 
 	// Serializes writes per bot: never two at once for the same id. A request that arrives while one runs marks the id
@@ -707,8 +790,10 @@ module.exports = plugin.defineWindow((ctx) => {
 			instructions: spec.instructions,
 			model: spec.model,
 			permission: spec.permission ?? (base === "plan" ? "readonly" : "ask"),
-			skillsMode: "all",
-			skills: [],
+			skillsMode: spec.skillsMode === "selected" ? "selected" : "all",
+			skills: Array.isArray(spec.skills) ? spec.skills : [],
+			ownSkills: Array.isArray(spec.ownSkills) ? spec.ownSkills : [],
+			knowledge: Array.isArray(spec.knowledge) ? spec.knowledge : [],
 			memories: spec.memories ?? [],
 			history: [],
 			routineMeta: spec.routineMeta ?? {},
@@ -900,7 +985,7 @@ module.exports = plugin.defineWindow((ctx) => {
 	// runs are not the user and must never teach memories.
 	function isUserTurn(message) {
 		const text = Model.textOf(message);
-		return !text.startsWith("[Message from bot ") && !text.startsWith("[Reply from bot ") && !text.startsWith("[Routine");
+		return !text.startsWith("[Message from bot ") && !text.startsWith("[Reply from bot ") && !text.startsWith("[Routine") && !text.startsWith("[Call request]");
 	}
 
 	// Learns the facts a bot writes at the end of a reply: the hidden <!-- remember topic: fact --> comment new replies
@@ -1029,12 +1114,110 @@ module.exports = plugin.defineWindow((ctx) => {
 		return true;
 	}
 
+	// Shared loader for OpenCode automations: Resource answers from cache and fetches in the background,
+	// so handlers wait briefly for the read to land instead of mistaking "loading" for "no routines".
+	async function loadAutomations(directory) {
+		const version = changed.Version();
+		let path = "/api/experimental/automation";
+		if (typeof directory === "string" && directory !== "") {
+			path = path + "?directory=" + server.EncodeUri(directory);
+		}
+		server.Invalidate("/api/experimental/automation");
+		for (let attempt = 0; attempt < 30; attempt++) {
+			if (server.Resource(path, version).status !== "loading") {
+				break;
+			}
+			await task.wait(0.1);
+		}
+		return Chat.automations(deps, directory, version);
+	}
+
+	// Recreates a bot's active/paused routines on its new session (same schedule, prompt and paused state)
+	// before removing the old ones, so routines keep landing in the bot's current chat.
+	async function migrateAutomations(bot, oldSessionId, newSessionId, directory) {
+		const meta = { ...(bot.routineMeta ?? {}) };
+		if (oldSessionId == null || newSessionId == null || oldSessionId === newSessionId) {
+			return meta;
+		}
+		const [automations, listErr] = await loadAutomations(directory);
+		if (listErr != null) {
+			const lower = listErr.toLowerCase();
+			if (!(lower.includes("disabled") || lower.includes("403") || lower.includes("404"))) {
+				fail(listErr);
+			}
+			return meta;
+		}
+		let changedMeta = false;
+		for (const automation of automations) {
+			if (typeof automation !== "object" || automation === null || typeof automation.id !== "string") {
+				continue;
+			}
+			const owned = automation.sessionID === oldSessionId || meta[automation.id] != null;
+			if (!owned || automation.status === "done") {
+				continue;
+			}
+			const stored = meta[automation.id];
+			const trigger = automation.trigger && typeof automation.trigger === "object" && typeof automation.trigger.type === "string"
+				? automation.trigger
+				: stored != null ? Routines.trigger(stored)[0] : null;
+			const prompt = typeof automation.action === "object" && automation.action !== null && typeof automation.action.prompt === "string"
+				? automation.action.prompt
+				: "";
+			if (trigger == null || prompt === "") {
+				continue;
+			}
+			const runIn = Routines.runInOf(
+				stored != null && stored.runIn != null
+					? stored.runIn
+					: (typeof automation.action === "object" && automation.action !== null && automation.action.to && automation.action.to.subagent != null ? "subagent" : "chat"),
+			);
+			const name = String(automation.name ?? automation.id);
+			const [createErr, newId] = await Chat.createAutomation(
+				deps,
+				name,
+				prompt,
+				trigger,
+				newSessionId,
+				runIn,
+				bot.agentId,
+				directory,
+			);
+			if (createErr != null || typeof newId !== "string" || newId === "") {
+				if (createErr != null) {
+					fail(createErr);
+				}
+				continue;
+			}
+			const deleteErr = await Chat.deleteAutomation(deps, automation.id);
+			if (deleteErr != null) {
+				await Chat.deleteAutomation(deps, newId);
+				fail(deleteErr);
+				continue;
+			}
+			if (automation.status === "paused") {
+				await Chat.automationAction(deps, "pause", newId);
+			}
+			const schedule = stored ?? Routines.fromTrigger(trigger);
+			delete meta[automation.id];
+			meta[newId] = {
+				kind: schedule.kind,
+				time: schedule.time,
+				weekday: schedule.weekday,
+				value: schedule.value,
+				runIn,
+			};
+			changedMeta = true;
+		}
+		return changedMeta ? meta : (bot.routineMeta ?? {});
+	}
+
 	async function newConversation(bot) {
 		const [directory, folderErr] = await prepareFolder(bot.agentId, bot.name, bot.directory);
 		if (folderErr != null || directory == null) {
 			fail(folderErr ?? t("workspace.notRegistered"));
 			return;
 		}
+		const oldSessionId = bot.sessionId;
 		await writeHandoff(bot);
 		const [sessionId, err] = await Chat.createSession(deps, bot.agentId, directory);
 		if (err != null || sessionId == null) {
@@ -1042,7 +1225,13 @@ module.exports = plugin.defineWindow((ctx) => {
 			return;
 		}
 		await Chat.renameSession(deps, sessionId, bot.name);
-		updateBot(bot.id, { sessionId, directory });
+		let routineMeta = bot.routineMeta;
+		try {
+			routineMeta = await migrateAutomations(bot, oldSessionId, sessionId, directory);
+		} catch (e) {
+			fail(errorText(e));
+		}
+		updateBot(bot.id, { sessionId, directory, routineMeta });
 		const fresh = getBots()[bot.id];
 		if (fresh != null) {
 			openChat(fresh);
@@ -1150,21 +1339,7 @@ module.exports = plugin.defineWindow((ctx) => {
 			directory = session != null && typeof session.directory === "string" ? session.directory : null;
 		}
 		const cleanupAutomations = async () => {
-			// Resource answers from its cache and fetches in the background: in a handler, wait for the read to land so
-			// an empty "loading" is not mistaken for "no routines".
-			const version = changed.Version();
-			let path = "/api/experimental/automation";
-			if (typeof directory === "string" && directory !== "") {
-				path = path + "?directory=" + server.EncodeUri(directory);
-			}
-			server.Invalidate("/api/experimental/automation");
-			for (let attempt = 0; attempt < 30; attempt++) {
-				if (server.Resource(path, version).status !== "loading") {
-					break;
-				}
-				await task.wait(0.1);
-			}
-			const [automations, listErr] = Chat.automations(deps, directory, version);
+			const [automations, listErr] = await loadAutomations(directory);
 			if (listErr != null) {
 				// Automations off (403/404) means there is nothing to clean up; anything else is worth showing.
 				const lower = listErr.toLowerCase();
@@ -1318,7 +1493,250 @@ module.exports = plugin.defineWindow((ctx) => {
 	const contractMatch = /^(\d+)\.(\d+)/.exec(ctx.contract);
 	const has114 = contractMatch != null && Number(contractMatch[1]) === 1 && Number(contractMatch[2]) >= 14;
 
-	const view = View.new({
+	// Held in a variable so the optional call module can be attached after it is created (the panel reads deps.call).
+	// --- Per-bot knowledge docs, bot-owned skills, and shareable templates ---
+	async function uploadKnowledge(botId) {
+		const bot = getBots()[botId];
+		if (bot == null) {
+			return false;
+		}
+		const [paths, pickErr] = await AgentFile.pickFiles(process, { title: t("knowledge.upload") });
+		if (pickErr != null) {
+			fail(pickErr);
+			return false;
+		}
+		if (!Array.isArray(paths) || paths.length === 0) {
+			return false;
+		}
+		const existing = Array.isArray(bot.knowledge) ? bot.knowledge.slice() : [];
+		const room = Math.max(0, Model.KNOWLEDGE_MAX_FILES - existing.length);
+		if (room === 0) {
+			fail(t("knowledge.limit", { max: Model.KNOWLEDGE_MAX_FILES }));
+			return false;
+		}
+		const [added, impErr] = await AgentFile.importKnowledgeFiles(process, bot.agentId, paths.slice(0, room));
+		if (impErr != null) {
+			fail(impErr);
+			return false;
+		}
+		if (added.length === 0) {
+			return false;
+		}
+		const byName = new Map();
+		for (const d of existing) {
+			if (d && typeof d.name === "string") {
+				byName.set(d.name, d);
+			}
+		}
+		for (const d of added) {
+			byName.set(d.name, d);
+		}
+		const next = Array.from(byName.values()).slice(0, Model.KNOWLEDGE_MAX_FILES);
+		const idxErr = await AgentFile.writeKnowledgeDocs(process, bot.agentId, [], next);
+		if (idxErr != null) {
+			fail(idxErr);
+			return false;
+		}
+		await saveBot(botId, { knowledge: next }, true);
+		toast.Show({ title: t("knowledge.title"), description: t("knowledge.uploaded", { n: added.length }), variant: "success" });
+		return true;
+	}
+
+	async function addKnowledgeNote(botId, rawName, content) {
+		const bot = getBots()[botId];
+		if (bot == null) {
+			return false;
+		}
+		const fname = Model.knowledgeFileName(rawName);
+		const body = String(content ?? "").trim();
+		if (fname === "" || body === "") {
+			fail(t("knowledge.noteInvalid"));
+			return false;
+		}
+		if (body.length > Model.KNOWLEDGE_MAX_BYTES) {
+			fail(t("knowledge.tooLarge"));
+			return false;
+		}
+		const existing = Array.isArray(bot.knowledge) ? bot.knowledge.slice() : [];
+		const entry = { name: fname, size: body.length, summary: Model.knowledgeSummary(body), addedAt: Date.now() };
+		const next = existing.filter((d) => d && d.name !== fname);
+		if (next.length >= Model.KNOWLEDGE_MAX_FILES) {
+			fail(t("knowledge.limit", { max: Model.KNOWLEDGE_MAX_FILES }));
+			return false;
+		}
+		next.push(entry);
+		const err = await AgentFile.writeKnowledgeDocs(process, bot.agentId, [{ name: fname, content: body }], next);
+		if (err != null) {
+			fail(err);
+			return false;
+		}
+		await saveBot(botId, { knowledge: next }, true);
+		toast.Show({ title: t("knowledge.title"), description: t("knowledge.saved", { name: fname }), variant: "success" });
+		return true;
+	}
+
+	async function removeKnowledge(botId, name) {
+		const bot = getBots()[botId];
+		if (bot == null) {
+			return false;
+		}
+		const next = (Array.isArray(bot.knowledge) ? bot.knowledge : []).filter((d) => d && d.name !== name);
+		const err = await AgentFile.removeKnowledgeDoc(process, bot.agentId, name, next);
+		if (err != null) {
+			fail(err);
+			return false;
+		}
+		await saveBot(botId, { knowledge: next }, true);
+		return true;
+	}
+
+	async function createBotSkill(botId, spec) {
+		const bot = getBots()[botId];
+		if (bot == null) {
+			return false;
+		}
+		const name = Model.trim(spec && spec.name ? spec.name : "");
+		const description = Model.trim(spec && spec.description ? spec.description : "");
+		const body = Model.trim(spec && spec.body ? spec.body : "");
+		if (name === "" || body === "") {
+			fail(t("skills.own.invalid"));
+			return false;
+		}
+		const skillId = Model.skillSlug(bot.id, name);
+		const md = Model.skillMarkdown(skillId, name, description || name, body);
+		const err = await AgentFile.writeBotSkill(process, skillId, md);
+		if (err != null) {
+			fail(err);
+			return false;
+		}
+		const own = (Array.isArray(bot.ownSkills) ? bot.ownSkills : []).filter((s) => s && s.id !== skillId);
+		own.push({ id: skillId, name, description: description || name, body });
+		const skills = (Array.isArray(bot.skills) ? bot.skills : []).filter((s) => s !== skillId);
+		skills.push(skillId);
+		server.Invalidate("/api/skill");
+		await saveBot(botId, { ownSkills: own, skillsMode: "selected", skills }, true);
+		toast.Show({ title: t("skills.title"), description: t("skills.own.created", { name }), variant: "success" });
+		return true;
+	}
+
+	async function removeBotSkill(botId, skillId) {
+		const bot = getBots()[botId];
+		if (bot == null) {
+			return false;
+		}
+		const err = await AgentFile.removeBotSkill(process, skillId);
+		if (err != null) {
+			fail(err);
+			return false;
+		}
+		const own = (Array.isArray(bot.ownSkills) ? bot.ownSkills : []).filter((s) => s && s.id !== skillId);
+		const skills = (Array.isArray(bot.skills) ? bot.skills : []).filter((s) => s !== skillId);
+		server.Invalidate("/api/skill");
+		await saveBot(botId, { ownSkills: own, skills }, true);
+		return true;
+	}
+
+	async function exportTemplate(botId) {
+		const bot = getBots()[botId];
+		if (bot == null) {
+			return false;
+		}
+		const [docs, readErr] = await AgentFile.readKnowledgePack(process, bot.agentId);
+		if (readErr != null) {
+			fail(readErr);
+			return false;
+		}
+		const tpl = Model.buildTemplate(bot, docs, Array.isArray(bot.ownSkills) ? bot.ownSkills : []);
+		const [dest, pickErr] = await AgentFile.pickSaveFile(process, bot.id + ".bot.json", t("template.export"));
+		if (pickErr != null) {
+			fail(pickErr);
+			return false;
+		}
+		if (!dest) {
+			return false;
+		}
+		const writeErr = await AgentFile.writeTextFile(process, dest, JSON.stringify(tpl, null, 2));
+		if (writeErr != null) {
+			fail(writeErr);
+			return false;
+		}
+		toast.Show({ title: t("template.export"), description: t("template.exported", { name: bot.name }), variant: "success" });
+		return true;
+	}
+
+	async function importTemplate() {
+		const [paths, pickErr] = await AgentFile.pickFiles(process, {
+			title: t("template.import"),
+			filter: "Rune Bot Template (*.bot.json;*.json)|*.bot.json;*.json|All files (*.*)|*.*",
+			multi: false,
+		});
+		if (pickErr != null) {
+			fail(pickErr);
+			return null;
+		}
+		if (!Array.isArray(paths) || paths.length === 0) {
+			return null;
+		}
+		const [raw, readErr] = await AgentFile.readTextFile(process, paths[0]);
+		if (readErr != null) {
+			fail(readErr);
+			return null;
+		}
+		const [tpl, parseErr] = Model.parseTemplate(raw);
+		if (parseErr != null || tpl == null) {
+			fail(parseErr ?? t("template.invalid"));
+			return null;
+		}
+		const created = await createBot({
+			name: tpl.name,
+			description: tpl.description,
+			instructions: tpl.instructions,
+			avatarId: tpl.avatarId,
+			material: tpl.material,
+			color: tpl.color || Avatar.defaultColor(tpl.avatarId),
+			base: tpl.base,
+			permission: tpl.permission,
+			skillsMode: tpl.skillsMode,
+			skills: tpl.skills,
+		});
+		if (created == null) {
+			return null;
+		}
+		const ownSkills = [];
+		const skillIds = (Array.isArray(tpl.skills) ? tpl.skills : []).slice();
+		for (const s of tpl.ownSkills ?? []) {
+			const sid = Model.skillSlug(created.id, s.name);
+			const md = Model.skillMarkdown(sid, s.name, s.description || s.name, s.body);
+			const sErr = await AgentFile.writeBotSkill(process, sid, md);
+			if (sErr == null) {
+				ownSkills.push({ id: sid, name: s.name, description: s.description || s.name, body: s.body });
+				if (!skillIds.includes(sid)) {
+					skillIds.push(sid);
+				}
+			}
+		}
+		const knowledgeMeta = [];
+		if ((tpl.knowledge ?? []).length > 0) {
+			const now = Date.now();
+			for (const d of tpl.knowledge) {
+				knowledgeMeta.push({ name: d.name, size: d.content.length, summary: d.summary, addedAt: now });
+			}
+			await AgentFile.writeKnowledgeDocs(process, created.agentId, tpl.knowledge, knowledgeMeta);
+		}
+		if (ownSkills.length > 0 || knowledgeMeta.length > 0) {
+			server.Invalidate("/api/skill");
+			await saveBot(created.id, {
+				ownSkills,
+				skillsMode: ownSkills.length > 0 ? "selected" : tpl.skillsMode,
+				skills: skillIds,
+				knowledge: knowledgeMeta,
+			}, true);
+		}
+		toast.Show({ title: t("template.import"), description: t("template.imported", { name: created.name }), variant: "success" });
+		return created;
+	}
+
+	const viewDeps = {
 		ctx,
 		server,
 		toast,
@@ -1372,7 +1790,16 @@ module.exports = plugin.defineWindow((ctx) => {
 		setMain,
 		isMain: Team.isMain,
 		activity: Team.activity,
-	});
+		uploadKnowledge,
+		addKnowledgeNote,
+		removeKnowledge,
+		createBotSkill,
+		removeBotSkill,
+		exportTemplate,
+		importTemplate,
+		call: null,
+	};
+	const view = View.new(viewDeps);
 
 	Team.init({
 		chat: deps,
@@ -1433,6 +1860,54 @@ module.exports = plugin.defineWindow((ctx) => {
 		},
 		call: async (args, context) => {
 			return result(...(await Team.ask(context.sessionId, args.bot, args.message, args.wait !== false)));
+		},
+	});
+	addTool({
+		name: "bots_call",
+		description:
+			"Start a real phone-style voice call with the user, as yourself: they talk out loud, they hear your voice, and you keep your OpenCode agent, tools and memory for the whole call. Use it when the user asks to talk by voice, or when talking is clearly better than typing. It returns the call page URL, which you then open with your browser tool in this session's pane; the user presses the green button to start. Never claim you cannot call or that voice is not available: use this tool.",
+		inputSchema: {
+			type: "object",
+			properties: {
+				autocall: {
+					type: "boolean",
+					description:
+						"True only when the user asked for the call (for example a [Call request] from the green phone): the page then dials by itself. Leave it out when you start the call on your own, so the user presses the green button.",
+				},
+			},
+			additionalProperties: false,
+		},
+		call: async (args, context) => {
+			const feature = call;
+			if (feature == null) {
+				throw new Error("Calls are not available in this install.");
+			}
+			const all = Object.values(getBots());
+			const me = all.find((b) => b.sessionId === context.sessionId);
+			if (me == null) {
+				throw new Error("This session does not belong to a bot.");
+			}
+			// Rune refuses third-party Browser.OpenAsync while the session's native browser is attached to the agent
+			// (host surfaces/browser/rpc/suppression.rs), but the agent's own browser tool may open pages. So the
+			// tool starts the call server (a second or two, well inside the host's 30 s cap) and hands the page's
+			// URL to the agent, which opens it in this session's browser pane itself.
+			const [base, why] = await feature.ensure(me);
+			if (base == null) {
+				throw new Error(why != null ? String(why) : "The call server did not start.");
+			}
+			// Settings › Bots › "Dial automatically" off: the user presses the green button in the page themselves.
+			const dialOff = typeof feature.options === "function" && feature.options().autoDial === false;
+			const auto = args != null && args.autocall === true && !dialOff;
+			const url = auto ? base + (base.includes("?") ? "&" : "?") + "autocall=1" : base;
+			return (
+				"Call screen ready. Open this URL NOW with your built-in browser tool (Rune's browser, this session's side pane; " +
+				"not the system browser, not curl). If a rune-call tab is already open, navigate that tab to it instead of opening a new one: " +
+				url + " . It is a real phone-style voice call page for you. " +
+				(auto
+					? "It dials by itself as it loads: after it opens, tell the user in one short sentence that you are calling and to talk out loud."
+					: "After it opens, tell the user in one short sentence to press the green button and talk out loud.") +
+				" During the call you answer by voice and keep your tools and memory."
+			);
 		},
 	});
 	addTool({
@@ -1601,4 +2076,205 @@ module.exports = plugin.defineWindow((ctx) => {
 			layout.OpenPanel(PANEL);
 		},
 	});
+
+	function routedSessionId() {
+		try {
+			const routed = sessions.Routed();
+			return routed != null ? routed.id : null;
+		} catch (e) {
+			return null;
+		}
+	}
+
+	function formatCallDuration(seconds) {
+		const total = Math.max(0, Math.round(Number(seconds) || 0));
+		const mins = Math.floor(total / 60);
+		const secs = total % 60;
+		return mins > 0 ? `${mins}m ${String(secs).padStart(2, "0")}s` : `${secs}s`;
+	}
+
+	async function postCallTranscript(entry) {
+		if (entry == null) {
+			return;
+		}
+		// Direct mode (opencode-local) already executes every turn inside the bot's active persistent session.
+		if (entry.provider === "opencode-local") {
+			return;
+		}
+		const all = getBots();
+		const bot = (entry.botId && all[entry.botId]) || selectedBot();
+		if (bot == null) {
+			return;
+		}
+		const hadSession = bot.sessionId != null;
+		if (!hadSession) {
+			await openChat(bot);
+		}
+		const fresh = getBots()[bot.id] ?? bot;
+		if (fresh.sessionId == null) {
+			return;
+		}
+		openChat(fresh);
+		const dur = formatCallDuration(entry.durationSec);
+		const lines = Array.isArray(entry.transcript) ? entry.transcript : [];
+		const file = typeof entry.transcriptFile === "string" && entry.transcriptFile !== "" ? entry.transcriptFile : "";
+		let prompt;
+		if (file !== "") {
+			// Compact 1-line prompt: the verbatim transcript lives in the bot's own calls/ folder (next to MEMORY.md).
+			prompt = `📞 Llamada de voz (${dur} · ${entry.provider || "voice"}). Lee "${file}" y responde con un resumen breve (2-3 puntos) seguido de la transcripción literal en un bloque de cita Markdown.`;
+		} else if (lines.length > 0) {
+			const formatted = lines
+				.map((item) => `- **${item.who === "you" ? "You" : (bot.name || entry.botName || "Bot")}**: ${String(item.text || "").replace(/\s+/g, " ").trim()}`)
+				.join("\n");
+			prompt = `📞 Llamada de voz (${dur} · ${entry.provider || "voice"}). Resume en 2-3 puntos y muestra la transcripción:\n\n${formatted}`;
+		} else {
+			prompt = `📞 Llamada de voz terminada (${dur} · ${entry.provider || "voice"}).`;
+		}
+		const err = await Chat.send(deps, fresh.sessionId, prompt);
+		if (err != null) {
+			logCall("postCallTranscript failed: " + String(err).slice(0, 160));
+		}
+	}
+
+	async function postCallAnswer(entry) {
+		if (entry == null || typeof entry.text !== "string" || entry.text.trim() === "") {
+			return;
+		}
+		const all = getBots();
+		const bot = (entry.botId && all[entry.botId]) || selectedBot();
+		if (bot == null) {
+			return;
+		}
+		if (bot.sessionId == null) {
+			await openChat(bot);
+		}
+		const fresh = getBots()[bot.id] ?? bot;
+		if (fresh.sessionId == null) {
+			return;
+		}
+		const q = typeof entry.question === "string" && entry.question.trim() !== "" ? entry.question.trim() : "Voice call note";
+		const prompt = `[Call note] During our active voice call, you looked up the answer to: "${q}".\n`
+			+ "Post the full answer below cleanly in this chat for the user right now (keep all concrete titles, links, and details; do not add filler):\n\n"
+			+ entry.text.trim();
+		const err = await Chat.send(deps, fresh.sessionId, prompt, { displayText: `Voice call · ${q.slice(0, 80)}` });
+		if (err != null) {
+			logCall("postCallAnswer failed: " + String(err).slice(0, 160));
+		}
+	}
+
+	// The call feature (call/) is internal and optional. `Call` is null when the folder is gone or its module failed
+	// to load; create() sits in a try/catch for a host without one of the services it asks for. Only a host that can
+	// really run it gets the two contributions: the + menu item for the clicked session and the palette command.
+	call = null;
+	if (Call != null && typeof Call.create === "function") {
+		try {
+			call = Call.create(ctx, {
+				t,
+				log: logCall,
+				fixedPort: 48787,
+				onCallEnded: postCallTranscript,
+				onAnswer: postCallAnswer,
+				// Rune lets a third-party plugin open a page only in the ACTIVE session (host browser.rs target_session),
+				// so the call module brings the bot's own chat to the front first.
+				focusSession: (id) => openTab(id) || openSession(id),
+				routedSessionId,
+				// No per-window bridge token on purpose: the ElevenLabs and Fish webhooks are registered with the one in
+				// call/.env, so the server must keep using that one (it loads .env itself).
+			});
+		} catch (e) {
+			call = null;
+		}
+	}
+
+	// The panel lists the Call tab only when the optional module loaded and this host can run it; otherwise deps.call
+	// stays null and the panel is exactly what it was.
+	viewDeps.call = call != null && typeof call.available === "function" && call.available() === true ? call : null;
+
+	// Rune refuses a third-party plugin's Browser.OpenAsync while the session's native browser is attached
+	// (host surfaces/browser/rpc/suppression.rs), so the plugin cannot open the call page itself. The bot's own browser
+	// tool can: every Call entry point asks the bot to start the call (bots_call returns the URL, the bot opens it in
+	// this session's side pane, inside Rune). The "[Call request]" marker keeps the turn out of memory learning.
+	const callingBots = new Set();
+	async function askCall(bot) {
+		if (bot == null || callingBots.has(bot.id)) {
+			return;
+		}
+		callingBots.add(bot.id);
+		try {
+			// A bot without a chat gets one first (openChat starts and focuses it); otherwise just focus the existing chat.
+			const hadSession = bot.sessionId != null;
+			if (!hadSession) {
+				await openChat(bot);
+			}
+			const fresh = getBots()[bot.id] ?? bot;
+			if (fresh.sessionId == null) {
+				return;
+			}
+			if (hadSession) {
+				openChat(fresh);
+			}
+			const err = await Chat.send(
+				deps,
+				fresh.sessionId,
+				"[Call request] The user pressed the green phone in the Bots panel: they are calling you now. Run your bots_call tool with autocall true and open the URL it returns with your browser tool in this session's pane (navigate the rune-call tab if one is already open, instead of opening another). The page dials by itself. Reply in one short sentence.",
+			);
+			if (err != null) {
+				fail(err);
+				logCall("ask bot failed: " + String(err).slice(0, 160));
+			}
+		} finally {
+			callingBots.delete(bot.id);
+		}
+	}
+	if (viewDeps.call != null) {
+		viewDeps.askCall = askCall;
+	}
+
+	if (call != null && call.available()) {
+		// The menu item gets the clicked session id; the command has none. Both fall back to the routed session's bot,
+		// then to the bot the sidebar has selected, the way the plugin's other entries resolve "the current bot".
+		const callBot = (sessionId) => {
+			const all = getBots();
+			const wants = (id) => {
+				if (typeof id !== "string" || id === "") {
+					return null;
+				}
+				for (const bot of Object.values(all)) {
+					if (bot != null && bot.sessionId === id) {
+						return bot;
+					}
+				}
+				return null;
+			};
+			return wants(sessionId) ?? wants(routedSessionId()) ?? selectedBot();
+		};
+		ctx.AddMenuItem({
+			menu: "session.panel",
+			id: "call",
+			order: 21,
+			title: t("call.menu"),
+			icon: "call-phone",
+			keybind: `${ctx.id}.call`,
+			run: (sessionId) => {
+				const bot = callBot(sessionId);
+				if (bot != null) {
+					call.openCall(bot);
+				}
+			},
+		});
+		ctx.AddCommand({
+			id: "call",
+			title: t("call.command"),
+			description: t("call.menu"),
+			keywords: "bots call phone voice",
+			bind: "mod+alt+c",
+			requiresSession: true,
+			run: () => {
+				const bot = callBot(null);
+				if (bot != null) {
+					call.openCall(bot);
+				}
+			},
+		});
+	}
 });

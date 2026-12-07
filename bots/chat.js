@@ -135,8 +135,9 @@ async function moveSession(deps, sessionId, directory) {
 }
 
 /** @returns {Promise<string|undefined>} */
-async function send(deps, sessionId, text) {
-  const [, err] = await request(deps, "POST", "/api/session/" + deps.server.EncodeUri(sessionId) + "/prompt", { text });
+async function send(deps, sessionId, text, meta) {
+  const body = isTable(meta) ? { text, metadata: meta } : { text };
+  const [, err] = await request(deps, "POST", "/api/session/" + deps.server.EncodeUri(sessionId) + "/prompt", body);
   return err;
 }
 
