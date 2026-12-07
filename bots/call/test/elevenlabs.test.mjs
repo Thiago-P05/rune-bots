@@ -9,7 +9,7 @@ import {
 } from '../lib/elevenlabs.mjs';
 
 const VOICES = JSON.parse(readFileSync(new URL('../voices.json', import.meta.url), 'utf8'));
-const KEY = 'xi-test-SECRET-123';
+const KEY = 'test-key-000'; // gitleaks:allow
 
 /** Fake fetch: records requests and answers with the given response-like object. */
 function fakeFetch({ status = 200, body = '{}' } = {}) {

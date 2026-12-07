@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { OPENAI_VOICES, OPENAI_EXTRA_VOICES, THINK_TOOL, END_TOOL, LIVE_THINK_TOOL, LIVE_END_TOOL, LIVE_BACKEND_MODEL, openaiVoices, buildSession, buildLiveSession, openaiClient } from '../lib/openai.mjs';
 
 const VOICES = JSON.parse(readFileSync(new URL('../voices.json', import.meta.url), 'utf8'));
-const KEY = 'sk-test-SECRET-123';
+const KEY = 'test-key-000'; // gitleaks:allow
 
 /** Fake fetch: records requests and answers with the given response-like object. */
 function fakeFetch({ status = 201, body = 'v=0\r\n', location = null } = {}) {
