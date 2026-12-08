@@ -47,7 +47,7 @@ export function mountAvatar(el, bot, { size = 256, animate = true } = {}) // -> 
 
 ## Interacción (public/app.js + public/callclient.js)
 
-- Al cargar: `/api/runebots` + `/api/models`. Bot por defecto: `bot-fuzzy-nyx` si existe, si no el primero. Recuerda el último en `localStorage`.
+- Al cargar: `/api/runebots` + `/api/models`. Bot por defecto: el primero de la lista. Recuerda el último en `localStorage`.
 - Pintar bot: `--bot`, `#botName`, `#timer` (descripción cuando no hay llamada), avatares en `#stageAvatar` (grande), `#chipAvatar` (chip) y filas de `#botList`.
 - `#botChip` abre `#botSheet` (lista con avatar, nombre, descripción, modelo corto). Elegir cierra la hoja. Deshabilitado durante una llamada.
 - `#settings` y `#brainBtn` abren `#brainSheet`: segmented `#voiceProvider` (fish/elevenlabs/openai) y `#talker` (provider/opencode; opencode solo con la voz de Fish, si no `#talkerNote`) y `#model` (lista de `/api/models`, preseleccionado `bot.model`). Etiqueta `#modelLabel`: "Modelo para pensar" (fish) / "Modelo que responde" (opencode). Texto `#brainHint` acorde.
