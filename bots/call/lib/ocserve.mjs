@@ -1,14 +1,22 @@
 // Starts a private `opencode serve` (loopback, random password) and wraps the calls we need.
 import { spawn, execFile } from 'node:child_process';
+import path from 'node:path';
+/** The OpenCode CLI to run: $OPENCODE_CLI, else the desktop app's bundled exe on Windows, else `opencode` on PATH. */
+export function defaultCli({ env = process.env, platform = process.platform } = {}) {
+  const fromEnv = typeof env.OPENCODE_CLI === 'string' ? env.OPENCODE_CLI.trim() : '';
+  if (fromEnv) return fromEnv;
+  if (platform === 'win32') return path.join(env.LOCALAPPDATA || '', 'Programs', 'ai.opencode.desktop', 'resources', 'opencode-cli.exe');
+  return 'opencode';
+}
 export function startOpenCode({ cli, cwd, port = 4578, agent = 'voice' }) {
   return new Promise((resolve, reject) => {
     const p = spawn(cli, ['serve', '--hostname', '127.0.0.1', '--port', String(port)], { cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
     let buf = '', done = false;
-    const timer = setTimeout(() => { if (!done) { p.kill(); reject(new Error('opencode serve no arrancó')); } }, 30000);
+    const timer = setTimeout(() => { if (!done) { p.kill(); reject(new Error(`opencode serve no arrancó (cli: ${cli})`)); } }, 30000);
     const on = (d) => { if (done) return; buf += d; const m = /password (\S+)/.exec(buf); if (m && !done) { done = true; clearTimeout(timer); resolve(api(`http://127.0.0.1:${port}`, m[1], p, agent)); } };
     p.stdout.on('data', on); p.stderr.on('data', on);
     p.on('error', (e) => { clearTimeout(timer); reject(e); });
-    p.on('exit', () => { if (!done) { clearTimeout(timer); reject(new Error('opencode serve terminó antes de arrancar')); } });
+    p.on('exit', () => { if (!done) { clearTimeout(timer); reject(new Error(`opencode serve terminó antes de arrancar (cli: ${cli})`)); } });
     for (const sig of ['SIGINT', 'SIGTERM', 'exit']) process.once(sig, () => { try { p.kill(); } catch {} if (sig !== 'exit') process.exit(0); });
   });
 }
@@ -117,5 +125,9 @@ function api(base, pw, proc, agent) {
     stop: () => proc.kill(),
   };
 }
-export const listModels = (cli) => new Promise((ok) => execFile(cli, ['models'], { windowsHide: true, timeout: 20000 }, (e, out) =>
-  ok(String(out || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => /^opencode(-go)?\/[\w.-]+$/.test(s)))));
+export const listModels = (cli) => new Promise((ok) => execFile(cli, ['models'], { windowsHide: true, timeout: 20000 }, (e, out) => {
+  if (e) { console.error(`listModels: failed to list models (cli: ${cli}): ${String(e.message || e).replace(/\s+/g, ' ')}`); return ok([]); }
+  const models = String(out || '').split(/\r?\n/).map((s) => s.trim()).filter((s) => /^opencode(-go)?\/[\w.-]+$/.test(s));
+  if (!models.length) console.error(`listModels: no models listed (cli: ${cli})`);
+  return ok(models);
+}));

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Voice calls
+
+- **Fixed `think_with_opencode` delegation on Linux/macOS:** the OpenCode engine defaulted to the Windows
+  desktop app's bundled `opencode-cli.exe`, so on other platforms model listing found nothing, the engine
+  never started, and think calls fell through to a 404. The CLI now defaults to `opencode` on PATH off
+  Windows (`OPENCODE_CLI` still wins), boot failures are logged with the CLI path, `/api/health` no longer
+  reports the bridge up when the engine failed, think routes answer 503 `failed` instead of 404 while the
+  engine is down, and the browser providers relay the server's failure summary to the voice model.
+
 ## 0.7.0 - 2026-12-07
 
 ### Voice calls

@@ -57,15 +57,21 @@ export class ElevenLabsClient extends EventTarget {
         conversationToken: r.data?.conversation_token ?? '',
         connectionType: 'webrtc',
         overrides: r.data?.overrides,
-        dynamicVariables: { rune_sid: sid, ...(r.data?.dynamic_variables || {}) },
+        dynamicVariables: { ...(r.data?.dynamic_variables || {}), rune_sid: sid }, // our sid last: it must be the one the think call sends back
         clientTools: {
           think_with_opencode: async (params) => {
             this.#think();
             const question = typeof params?.question === 'string' ? params.question : '';
             const context = typeof params?.context === 'string' ? params.context : '';
             const tr = await this.#api(`/api/elevenlabs/think/${sid}`, { question, context }).catch(() => null);
-            const payload = tr?.ok && tr.data && typeof tr.data === 'object'
-              ? { status: tr.data.status, summary: tr.data.summary, note: tr.data.note }
+            // Relay the server's own status/summary whenever it sent one (200 done, 400 rejected, 503 bridge down, ...).
+            const body = tr?.data && typeof tr.data === 'object' ? tr.data : null;
+            const payload = body && typeof body.summary === 'string' && body.summary
+              ? {
+                  status: typeof body.status === 'string' && body.status ? body.status : 'failed',
+                  summary: body.summary,
+                  ...(typeof body.note === 'string' && body.note ? { note: body.note } : {}),
+                }
               : { status: 'failed', summary: 'I could not do that right now.' };
             return JSON.stringify(payload);
           },
@@ -134,7 +140,7 @@ export class ElevenLabsClient extends EventTarget {
     if (type === 'agent_tool_response') { this.#think(); return; }
     if (type === 'agent_tool_request') {
       const name = ev.tool_name ?? ev.toolName ?? ev.name ?? '';
-      if (!name || /think_with_opencode/.test(String(name))) this.#think();
+      if (!name || String(name) === 'think_with_opencode') this.#think();
     }
   }
 

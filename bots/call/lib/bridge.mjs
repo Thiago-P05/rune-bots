@@ -20,7 +20,7 @@ export function cliRunner({ cli, timeoutMs = 280000 }) {
     let out = ''; const add = (d) => { out += d; if (out.length > 2e5) out = out.slice(-1e5); };
     p.stdout.on('data', add); p.stderr.on('data', add);
     const timer = setTimeout(() => { p.kill(); out += '\n[timeout]'; }, timeoutMs);
-    p.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: String(e.message) }); });
+    p.on('error', (e) => { clearTimeout(timer); resolve({ code: -1, out: `${cli}: ${String(e.message)}` }); });
     p.on('close', (code) => { clearTimeout(timer); resolve({ code, out }); });
   });
 }

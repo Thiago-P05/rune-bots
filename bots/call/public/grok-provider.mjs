@@ -33,7 +33,7 @@ export class GrokClient extends EventTarget {
   #live = false; #wasLive = false; #connected = false;
   #stream = null; #ctx = null; #proc = null; #src = null; #sink = null; #out = null;
   #muted = false; #playhead = 0; #nodes = new Set(); #polling = false;
-  #seenApprovals = new Set(); #after = 0;
+  #seenApprovals = new Set(); #seenCalls = new Set(); #after = 0;
 
   constructor(base = '') { super(); this.#base = base; }
   get active() { return this.#live; }
@@ -59,6 +59,7 @@ export class GrokClient extends EventTarget {
     this.#muted = false;
     this.#after = 0;
     this.#seenApprovals.clear();
+    this.#seenCalls.clear();
     this.#emit('state', 'connecting');
     try {
       const r = await this.#api('/api/grok/session', { runeBotId, model, voiceId, voiceModel, instructions });
@@ -220,8 +221,13 @@ export class GrokClient extends EventTarget {
   async #onTool(ev) {
     const callId = ev?.call_id;
     if (!callId) return;
+    if (this.#seenCalls.has(callId)) return; // one run and one answer per call id, however often the event is redelivered
+    this.#seenCalls.add(callId);
     if (ev.name === 'end_call') {
       this.#send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output: JSON.stringify({ status: 'done', summary: 'Call ended.' }) } });
+      // Let the queued goodbye audio finish playing first: stop() tears down the socket and every scheduled node.
+      const until = Date.now() + 4000;
+      while (this.#live && this.#nodes.size && Date.now() < until) await new Promise((ok) => setTimeout(ok, 50));
       await this.stop();
       return;
     }
@@ -232,9 +238,19 @@ export class GrokClient extends EventTarget {
     const context = typeof args.context === 'string' ? args.context : '';
     this.#emit('agentState', 'thinking');
     let res = null;
-    try { res = (await this.#api(`/api/grok/think/${this.#sid}`, { question, context })).data; } catch { res = null; }
+    try { res = this.#sid ? (await this.#api(`/api/grok/think/${this.#sid}`, { question, context })).data : null; } catch { res = null; }
     if (!this.#live) return;
-    const output = JSON.stringify(res && typeof res === 'object' ? res : { status: 'failed', summary: 'I could not do that right now.' });
+    // Relay the server's own status/summary whenever it sent one (200 done, 400 rejected, 503 bridge down, ...);
+    // error-shaped or empty bodies (404 {error}, {}) become a plain failure the model can say, never raw JSON.
+    const output = JSON.stringify(
+      res && typeof res === 'object' && typeof res.summary === 'string' && res.summary
+        ? {
+            status: typeof res.status === 'string' && res.status ? res.status : 'failed',
+            summary: res.summary,
+            ...(typeof res.note === 'string' && res.note ? { note: res.note } : {}),
+          }
+        : { status: 'failed', summary: 'I could not do that right now.' },
+    );
     this.#send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output } });
     this.#send({ type: 'response.create' });
   }

@@ -7,7 +7,7 @@ export class OpenAIClient extends EventTarget {
   #live = false; #open = false; #greeted = false;
   #stream = null; #mic = null; #audio = [];
   #firstMessage = ''; #lostTimer = null; #mode = 'realtime';
-  #responseActive = false; #queued = []; #doneWaiters = [];
+  #responseActive = false; #queued = []; #doneWaiters = []; #seenCalls = new Set();
   // GPT-Live: captions arrive as deltas with no "done" event, the session ends with session.close -> session.closed.
   #captions = { you: '', agent: '' }; #captionTimers = {}; #quietWaiters = []; #closed = false; #closing = false; #closedWaiters = [];
   constructor(base = '') { super(); this.#base = base; }
@@ -238,6 +238,8 @@ export class OpenAIClient extends EventTarget {
   async #onTool(ev) {
     const callId = ev?.call_id;
     if (!callId) return;
+    if (this.#seenCalls.has(callId)) return; // one run and one answer per call id, however often the event is redelivered
+    this.#seenCalls.add(callId);
     if (ev.name === 'think_with_opencode') {
       let args = {};
       try { args = JSON.parse(ev.arguments || '{}') || {}; } catch {}
@@ -247,13 +249,19 @@ export class OpenAIClient extends EventTarget {
       // While the long tool runs, the user talking must not trigger a reply.
       this.#turnDetection(false);
       let r = null;
-      try { r = await this.#api(`/api/openai/think/${this.#sid}`, { question, context, call_id: callId }); } catch { r = null; }
+      try { r = this.#sid ? await this.#api(`/api/openai/think/${this.#sid}`, { question, context, call_id: callId }) : null; } catch { r = null; }
       if (!this.#live) return;
       this.#turnDetection(true);
+      // Relay the server's own status/summary whenever it sent one (200 done, 400 rejected, 503 bridge down, ...):
+      // the voice model must be able to say why, in its own words, instead of a generic failure or raw JSON.
+      const body = r?.data && typeof r.data === 'object' ? r.data : null;
       let output;
-      if (r?.ok && r.data && typeof r.data === 'object') {
-        const { status, summary, note } = r.data;
-        output = JSON.stringify({ status, summary, note });
+      if (body && typeof body.summary === 'string' && body.summary) {
+        output = JSON.stringify({
+          status: typeof body.status === 'string' && body.status ? body.status : 'failed',
+          summary: body.summary,
+          ...(typeof body.note === 'string' && body.note ? { note: body.note } : {}),
+        });
       } else {
         output = JSON.stringify({ status: 'failed', summary: 'I could not do that right now.' });
       }
@@ -304,7 +312,7 @@ export class OpenAIClient extends EventTarget {
     clearTimeout(this.#lostTimer); this.#lostTimer = null;
     this.#pc = this.#dc = this.#sid = null;
     this.#open = this.#greeted = this.#responseActive = false;
-    this.#queued = []; this.#doneWaiters = [];
+    this.#queued = []; this.#doneWaiters = []; this.#seenCalls.clear();
     for (const who of ['you', 'agent']) { clearTimeout(this.#captionTimers[who]); this.#captions[who] = ''; }
     this.#captionTimers = {}; this.#quietWaiters = []; this.#closedWaiters = [];
     this.#closed = this.#closing = false; this.#mode = 'realtime';

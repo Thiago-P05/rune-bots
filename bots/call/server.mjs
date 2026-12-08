@@ -13,7 +13,7 @@ import { loadConfig, envPath } from './lib/config.mjs';
 import { loadSettings, saveSettings, keyStatus, parseKeys, writeKeys } from './lib/settings.mjs';
 import { fishClient } from './lib/fish.mjs';
 import { createBridge, cliRunner } from './lib/bridge.mjs';
-import { startOpenCode, listModels } from './lib/ocserve.mjs';
+import { startOpenCode, listModels, defaultCli } from './lib/ocserve.mjs';
 import { createLlm } from './lib/llm.mjs';
 import { createThink, createAnswers } from './lib/think.mjs';
 import { loadRuneBots, runeBotRuntime } from './lib/runebots.mjs';
@@ -633,7 +633,7 @@ if (isMain) server.listen(cfg.port, '127.0.0.1', () => console.log(`rune-call: h
 
 // Local OpenCode engine for zero-tunnel Client Tools (think_with_opencode) and Direct mode (opencode-local).
 if (isMain) {
-  const cli = process.env.OPENCODE_CLI || path.join(process.env.LOCALAPPDATA || '', 'Programs', 'ai.opencode.desktop', 'resources', 'opencode-cli.exe');
+  const cli = defaultCli();
   llmModels = await listModels(cli);
   if (!llmModels.includes(defaultModel)) defaultModel = llmModels[0];
   let llm = null, think = null;
@@ -648,7 +648,7 @@ if (isMain) {
       llm = createLlm({ generate: oc.generate, token: process.env.BRIDGE_TOOL_TOKEN, models: llmModels, defaultModel });
     }
     process.on('exit', () => oc.stop());
-  } catch (e) { bridgeStatus.error = String(e?.message || e).slice(0, 120); console.error('OpenCode engine desactivado:', e.message); }
+  } catch (e) { bridgeStatus.ok = false; bridgeStatus.error = String(e?.message || e).slice(0, 160); console.error('OpenCode engine desactivado:', e.message); }
 
   // Optional / legacy OpenCode bridge on its own port (only needed if using cloudflared tunnel webhooks or custom LLM).
   if (process.env.BRIDGE_TOOL_TOKEN) {
@@ -656,8 +656,17 @@ if (isMain) {
     const projects = existsSync(projFile) ? JSON.parse(readFileSync(projFile, 'utf8')) : {};
     const bridge = createBridge({ token: process.env.BRIDGE_TOOL_TOKEN, projects, run: cliRunner({ cli }), storeFile: path.join(dir, 'jobs.json') });
     const port = Number(process.env.BRIDGE_PORT || 8788);
-    http.createServer((req, res) => (req.url.startsWith('/v1/') && llm ? llm.handler(req, res) : req.url === '/fish/tools/think_with_opencode' && think ? think.handler(req, res) : bridge.handler(req, res)))
-      .on('error', (e) => { bridgeStatus.error = `${e.code || 'error'} on port ${port}`; console.error(`bridge port ${port} unavailable (${e.code}): think/tools through the tunnel are off in this process`); })
-      .listen(port, '127.0.0.1', () => { bridgeStatus.ok = true; bridgeStatus.error = null; console.log(`public port: http://127.0.0.1:${port}  tools=/fish/tools/*  llm=${llm ? '/v1/chat/completions' : 'off'}  models=${llmModels.length}`); });
+    http.createServer((req, res) => {
+      const pathname = (req.url || '').split('?')[0]; // ignore any query string for the not-running checks below
+      if (!think && pathname === '/fish/tools/think_with_opencode') return send(res, 503, { status: 'failed', summary: 'The thinking bridge is not running.' });
+      if (!llm && pathname.startsWith('/v1/')) return send(res, 503, { status: 'failed', summary: 'The thinking bridge is not running.' });
+      return pathname.startsWith('/v1/') && llm ? llm.handler(req, res) : pathname === '/fish/tools/think_with_opencode' && think ? think.handler(req, res) : bridge.handler(req, res);
+    })
+      .on('error', (e) => { bridgeStatus.ok = false; bridgeStatus.error = `${e.code || 'error'} on port ${port}`; console.error(`bridge port ${port} unavailable (${e.code}): think/tools through the tunnel are off in this process`); })
+      .listen(port, '127.0.0.1', () => {
+        if (think) { bridgeStatus.ok = true; bridgeStatus.error = null; }
+        else { bridgeStatus.ok = false; if (!bridgeStatus.error) bridgeStatus.error = 'the thinking bridge did not start'; }
+        console.log(`public port: http://127.0.0.1:${port}  tools=/fish/tools/*  llm=${llm ? '/v1/chat/completions' : 'off'}  models=${llmModels.length}`);
+      });
   }
 }

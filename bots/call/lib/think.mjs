@@ -120,7 +120,7 @@ export function createThink({ generate, run, botFor, answers, token, models, def
   let active = 0;
   const sessions = new Map(); // sid -> { id, bot, at }: the bot session of this call
   const flight = new Map(); // sid -> { at, promise }: the think run in progress for this call
-  const authed = (req) => { const m = /^Bearer (.+)$/.exec(req.headers.authorization || ''); return !!m && timingSafeEqual(sha(m[1]), sha(token)); };
+  const authed = (req) => { const m = /^Bearer (.+)$/.exec(req.headers.authorization || ''); return !!token && !!m && timingSafeEqual(sha(m[1]), sha(token)); };
   const json = (res, code, o) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(o)); };
   const botKey = (bot) => `${bot.agent || ''}|${bot.directory || ''}`;
   /**
@@ -168,6 +168,9 @@ export function createThink({ generate, run, botFor, answers, token, models, def
       if (flight.has(sid)) return ok({ status: 'working', summary: STILL_WORKING.summary, note: STILL_WORKING.note }); // never two runs for one call
       if (active >= maxRuns) return ok({ status: 'failed', summary: 'Estoy ocupado con otras tareas ahora mismo.' });
       active++; const t1 = Date.now(); const denied = [];
+      // Deliberately do NOT forward the caller's `signal` here (unlike the deep path below): handler/server callers
+      // abort that signal when the HTTP response closes before `replyMs`, and this run must outlive the provider's
+      // wait so its late result still lands via `answers.add`. Only the `runMs` cap cancels bot work.
       const ac = new AbortController(); const cap = setTimeout(() => ac.abort(), runMs);
       const entry = { at: Date.now() };
       flight.set(sid, entry);
@@ -193,7 +196,7 @@ export function createThink({ generate, run, botFor, answers, token, models, def
       return ok({ status: 'working', summary: 'Sigo trabajando en ello; te dejo el resultado en el chat cuando termine.', note: 'Dile al usuario, con tus palabras y muy breve, que sigues con ello y que el resultado aparecerá en el chat.' });
     }
     const ac = new AbortController(); const timer = setTimeout(() => ac.abort(), timeoutMs); const t0 = Date.now();
-    signal?.addEventListener('abort', () => ac.abort(), { once: true });
+    if (signal?.aborted) ac.abort(); else signal?.addEventListener('abort', () => ac.abort(), { once: true }); // 'abort' never refires on an already-aborted signal
     try {
       const { text, summary } = splitAnswer(await generate(model, buildDeepPrompt(question, context), ac.signal, 'deep'));
       answers.add(sid, { model, question, text, summary });
@@ -237,13 +240,18 @@ export function createThink({ generate, run, botFor, answers, token, models, def
   }
   async function handler(req, res) {
     try {
-      if (req.method !== 'POST' || req.url !== '/fish/tools/think_with_opencode') return json(res, 404, { error: 'not found' });
+      let pathname; try { pathname = new URL(req.url, 'http://x').pathname; } catch { pathname = String(req.url || '').split('?')[0]; } // ignore any query string
+      if (req.method !== 'POST' || pathname !== '/fish/tools/think_with_opencode') return json(res, 404, { error: 'not found' });
       if (!authed(req)) return json(res, 401, { error: 'unauthorized' });
-      let raw = ''; for await (const c of req) { raw += c; if (raw.length > 5e4) return json(res, 413, { error: 'too large' }); }
+      const chunks = []; let bytes = 0;
+      for await (const c of req) { const buf = Buffer.from(c); chunks.push(buf); bytes += buf.length; if (bytes > 5e4) return json(res, 413, { error: 'too large' }); }
+      const raw = Buffer.concat(chunks).toString('utf8'); // buffer first: per-chunk toString would corrupt UTF-8 split across chunks, and the cap is bytes
       let b; try { b = JSON.parse(raw || '{}'); } catch { return json(res, 400, { error: 'bad json' }); }
+      if (!b || typeof b !== 'object' || Array.isArray(b)) b = {}; // JSON null/scalar/array would otherwise crash on `.parameters` and hang the reply
       const ac = new AbortController(); res.on('close', () => { if (!res.writableEnded) ac.abort(); });
       const q = b.parameters && typeof b.parameters === 'object' ? { ...b, ...b.parameters } : b; // some providers wrap the tool arguments in `parameters`
-      const r = await execute({ sid: q.fish_session_id ?? q.rune_sid, question: q.question, context: q.context, signal: ac.signal });
+      // `q` already merges `b.parameters` over `b` (and sid is read after that merge), so nested `parameters.*` aliases are covered below.
+      const r = await execute({ sid: q.fish_session_id ?? q.rune_sid ?? q.session_id ?? q.call_session_id, question: q.question, context: q.context, signal: ac.signal });
       json(res, r.code, r.body);
     } catch (e) { try { res.destroy(); } catch {} }
   }
