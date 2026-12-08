@@ -162,35 +162,37 @@ function materialChips(view, current, onPick) {
 }
 
 function avatarGrid(view, current, material, color, onPick) {
-  const rows = [];
-  const count = Model.AVATARS.length;
-  for (let i = 0; i < count; i += 6) {
-    const items = [];
-    for (let j = i; j < Math.min(i + 6, count); j++) {
-      const id = Model.AVATARS[j];
-      items.push(
-        Sprite.node({
-          key: id,
-          avatar: id,
-          material,
-          color,
-          state: "idle",
-          size: 34,
-          t: 0,
-          age: 0,
-          still: true,
-          selected: id === current,
-          label: Avatar.name(id),
-          help: Avatar.name(id),
-          onPress: () => {
-            onPick(id);
-          },
-        }),
-      );
+  return view.Memo("avatar-grid", `${current}|${material}|${color}`, () => {
+    const rows = [];
+    const count = Model.AVATARS.length;
+    for (let i = 0; i < count; i += 6) {
+      const items = [];
+      for (let j = i; j < Math.min(i + 6, count); j++) {
+        const id = Model.AVATARS[j];
+        items.push(
+          Sprite.node({
+            key: id,
+            avatar: id,
+            material,
+            color: id === current ? color : Avatar.defaultColor(id),
+            state: "idle",
+            size: 34,
+            t: 0,
+            age: 0,
+            still: true,
+            selected: id === current,
+            label: Avatar.name(id),
+            help: Avatar.name(id),
+            onPress: () => {
+              onPick(id);
+            },
+          }),
+        );
+      }
+      rows.push(ui.row({ key: "row" + i, gap: 2 }, items));
     }
-    rows.push(ui.row({ key: "row" + i, gap: 2 }, items));
-  }
-  return ui.col({ gap: 2 }, rows);
+    return ui.col({ gap: 2 }, rows);
+  });
 }
 
 // A multiline field only takes a press on its own text: the host draws the editor at its content height inside the

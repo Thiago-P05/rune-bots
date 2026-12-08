@@ -144,32 +144,34 @@ function P.materialChips(view: any, current: string, onPick: (material: string) 
 end
 
 function P.avatarGrid(view: any, current: string, material: string, color: string, onPick: (id: string) -> ()): UiNode
-	local rows: { UiNode } = {}
-	for i = 1, #Model.AVATARS, 6 do
-		local items: { UiNode } = {}
-		for j = i, math.min(i + 5, #Model.AVATARS) do
-			local id = Model.AVATARS[j]
-			table.insert(items, Sprite.node({
-				key = id,
-				avatar = id,
-				material = material,
-				color = color,
-				state = "idle",
-				size = 34,
-				t = 0,
-				age = 0,
-				still = true,
-				selected = id == current,
-				label = Avatar.name(id),
-				help = Avatar.name(id),
-				onPress = view:Handler(function()
-					onPick(id)
-				end),
-			}))
+	return view:Memo("avatar-grid", current .. "|" .. material .. "|" .. color, function()
+		local rows: { UiNode } = {}
+		for i = 1, #Model.AVATARS, 6 do
+			local items: { UiNode } = {}
+			for j = i, math.min(i + 5, #Model.AVATARS) do
+				local id = Model.AVATARS[j]
+				table.insert(items, Sprite.node({
+					key = id,
+					avatar = id,
+					material = material,
+					color = if id == current then color else Avatar.defaultColor(id),
+					state = "idle",
+					size = 34,
+					t = 0,
+					age = 0,
+					still = true,
+					selected = id == current,
+					label = Avatar.name(id),
+					help = Avatar.name(id),
+					onPress = view:Handler(function()
+						onPick(id)
+					end),
+				}))
+			end
+			table.insert(rows, ui.row({ key = "row" .. tostring(i), gap = 2 }, items))
 		end
-		table.insert(rows, ui.row({ key = "row" .. tostring(i), gap = 2 }, items))
-	end
-	return ui.col({ gap = 2 }, rows)
+		return ui.col({ gap = 2 }, rows)
+	end)
 end
 
 -- A multiline field only takes a press on its own text: the host draws the editor at its content height inside the

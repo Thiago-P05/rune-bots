@@ -25,8 +25,13 @@
   bot.
 - **Shareable templates:** export and import `.bot.json` bot templates.
 - **Panel & settings rework:** reorganized bot settings into tabs and migrated legacy routines.
-- **Cleanup:** removed 54 unused locale keys, genericized `call/bots.json`, and pinned `@elevenlabs/client@0`.
-- Only the JavaScript tree was checked in the app.
+- **Cleanup:** removed 54 unused locale keys, genericized `call/bots.json`, and pinned `livekit-client@2.26.2` and
+  `@elevenlabs/client@0.16.0`.
+- **Avatar grid performance (issue #3):** memoized `avatarGrid` and kept unselected cells on their own default color
+  so picking an avatar or swatch no longer re-renders all 23 still SVGs synchronously (both JS and Luau trees).
+- **Only the JavaScript tree** carries the new 0.7.0 features (knowledge, bot-only skills, `.bot.json` templates,
+  voice calls, and tabbed settings); the Luau tree stays at 0.6.2 + fixes per the compatibility policy and only the
+  JavaScript tree was checked in the app.
 
 ## 0.6.2 - 2026-12-05
 

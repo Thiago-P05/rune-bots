@@ -269,7 +269,7 @@ the tunnel points at the other process.
   ElevenLabsClient}`), `pick(provider)`, `store` (bots, models, voices, provider, model, state, answers, per-bot voice
   and instructions in `localStorage` under `rune-call.cfg.<botId>`), the sheets, captions, the answers/approval cards,
   the provider picker (hides providers `/api/providers` reports as unavailable) and the start/stop wiring.
-- `callclient.mjs` — `CallClient` for Fish over LiveKit (`https://esm.sh/livekit-client@2`): `start` posts
+- `callclient.mjs` — `CallClient` for Fish over LiveKit (`https://esm.sh/livekit-client@2.26.2`): `start` posts
   `/api/session`, connects the room, enables the mic, emits `track`; reads `lk.transcription` text streams (interim
   captions, final log lines — Fish never sends `final=true` for agent text), `lk.agent.state` →
   `agentState`, `session.ended`/participant-left → `ended`; `stop()` publishes `user.hangup`, disconnects and calls
@@ -277,7 +277,7 @@ the tunnel points at the other process.
   `/api/approvals` every 1.5 s.
 - `elevenlabs-provider.mjs` — `ElevenLabsClient`: own `getUserMedia` capture, `/api/elevenlabs/session`, then
   `Conversation.startSession({conversationToken, overrides, dynamicVariables:{rune_sid}})` from
-  `https://esm.sh/@elevenlabs/client@latest` (lazy, swappable in tests); maps SDK callbacks to the same events, adds a
+  `https://esm.sh/@elevenlabs/client@0.16.0` (lazy, swappable in tests); maps SDK callbacks to the same events, adds a
   synthesised `thinking` state around tool calls, and ends the session on `stop()`.
 - `openai-provider.mjs` — `OpenAIClient`: raw `RTCPeerConnection` + `oai-events` data channel, SDP offer → server →
   answer; `#greet` emulates the first message with `conversation.item.create` + `response.create`; handles

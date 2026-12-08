@@ -74,6 +74,14 @@ New-Item -ItemType Directory -Force $tmp | Out-Null
 $zip = Join-Path $tmp $asset.name
 Write-Host "Downloading $($release.tag_name) ..."
 Invoke-WebRequest -Uri $asset.browser_download_url -Headers @{ "User-Agent" = "rune-bots-updater" } -OutFile $zip
+if ($asset.digest -and $asset.digest -match '^sha256:([0-9a-fA-F]{64})$') {
+  $expected = $Matches[1].ToLowerInvariant()
+  $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+  if ($actual -ne $expected) {
+    throw "SHA-256 mismatch for $($asset.name): expected $expected, got $actual."
+  }
+  Write-Host "Verified SHA-256: $actual"
+}
 Expand-Archive -Path $zip -DestinationPath $tmp -Force
 
 $staged = Join-Path $tmp "bots"

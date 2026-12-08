@@ -1,5 +1,5 @@
 // CallClient: all call logic, no DOM beyond audio elements. Reusable by the Rune plugin page.
-import { Room, RoomEvent } from 'https://esm.sh/livekit-client@2';
+import { Room, RoomEvent } from 'https://esm.sh/livekit-client@2.26.2';
 async function micPermission() {
   try { return (await navigator.permissions.query({ name: 'microphone' })).state; } catch (e) { return 'unknown: ' + String(e?.message || e); }
 }

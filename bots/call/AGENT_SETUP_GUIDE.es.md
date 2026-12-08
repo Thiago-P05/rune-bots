@@ -56,7 +56,7 @@ Antes de configurar, un agente OpenCode debería verificar:
    ```powershell
    node -v
    ```
-2. **No hace falta `npm install`:** el servidor de `bots/call/` no usa ningún paquete de npm (solo módulos `node:*`). La interfaz del navegador carga `livekit-client@2` y `@elevenlabs/client@0` desde `esm.sh` en tiempo de ejecución.
+2. **No hace falta `npm install`:** el servidor de `bots/call/` no usa ningún paquete de npm (solo módulos `node:*`). La interfaz del navegador carga `livekit-client@2.26.2` y `@elevenlabs/client@0.16.0` desde `esm.sh` en tiempo de ejecución.
 3. **CLI de OpenCode** (necesaria para `think_with_opencode`):
    - Ruta por defecto en Windows: `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`
    - Si está instalada en otro sitio o en Linux/macOS, define `OPENCODE_CLI=/ruta/a/opencode` en `.env`.
