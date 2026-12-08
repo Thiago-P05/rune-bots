@@ -19,7 +19,7 @@ El botón `#call` cambia solo de icono/color con `data-state` (verde llamar → 
 
 ## Datos de los bots reales (rune-bots)
 
-Fuente: base de Rune `%APPDATA%\rune-opencode\opencode.sqlite`, tabla `state`, fila `name='plugin.bots' AND key='bots'`, `value` = JSON `{ "<botId>": BotRecord }`.
+Fuente: base de Rune `opencode.sqlite` en el directorio de datos de Rune (Windows `%APPDATA%\rune-opencode`; Linux `$XDG_DATA_HOME/rune-opencode`, por defecto `~/.local/share/rune-opencode`; macOS `~/Library/Application Support/rune-opencode`), tabla `state`, fila `name='plugin.bots' AND key='bots'`, `value` = JSON `{ "<botId>": BotRecord }`.
 La base está bloqueada por Rune: **copia** `opencode.sqlite` y `opencode.sqlite-wal` a un directorio temporal y abre la copia (solo lectura, `node:sqlite` `DatabaseSync`). Nunca escribas en la base real.
 Campos que se exponen (lista blanca, nada más): `id, name, description, avatarId, material, color, model, pinned`.
 Ejemplo real: `bot-fuzzy-nyx` → `{name:"Fuzzy Nyx", description:"Universe Commander", avatarId:"cat", material:"fuzzy", color:"#2b2b33", model:"opencode-go/hy4-flash"}`.

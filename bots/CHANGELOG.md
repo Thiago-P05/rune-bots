@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Voice calls
+
+- **Fixed Fish Client Tool delegation end-to-end:** the call page read tool arguments from `arguments`/`parameters`, but the Fish wire protocol carries them in `params`, so `question` arrived empty, think answered `rejected`, and the agent improvised that it could not access the hardware/files. The handler now reads `params` first (fallbacks kept) and diag-logs `client_tool: call`/`result`.
+- **Fixed bot runtime resolution on Linux:** `runeDataDir()` only looked under a Windows `AppData` path, so the Rune database was never found on Linux and think fell back to the tool-less deep model. It now also resolves the XDG data dir (`~/.local/share/rune-opencode`) and macOS Application Support.
+
 ## 0.7.1 - 2026-12-08
 
 ### Voice calls

@@ -72,11 +72,12 @@ Pregunta algo que necesite el proyecto, por ejemplo "pídele a OpenCode que diga
 
 | Síntoma | Causa | Arreglo |
 | --- | --- | --- |
-| El agente nunca llama a la herramienta | Falta la herramienta, se añadió como webhook o no republicaste el agente | Vuelve a añadirla como **Client Tool** (`question` obligatorio, `context` opcional) y pulsa **Publish** |
+| El agente nunca llama a la herramienta, o dice la sintaxis de la llamada en voz alta (`call:think_with_opencode{...}`) | Falta la herramienta, se añadió como **webhook** (no como Client Tool) o no republicaste el agente | Vuelve a añadirla como **Client Tool** (`question` obligatorio, `context` opcional) y pulsa **Publish**. Un webhook con URL vacía nunca responde por el canal de voz |
+| La llamada llega pero el agente dice que no puede acceder al hardware/archivos o responde genérico | En builds anteriores la pregunta llegaba vacía (el campo `params` del protocolo no se leía) o el bot real no resolvía en Linux (ruta de la base de datos) | Actualiza el plugin, recarga con **Settings › Extensions › Plugins › bots › Reload** y confirma en `rune-call-diag.log` los eventos `client_tool: call` y `client_tool: result` con `ok:true` |
 | "No pude hacerlo ahora mismo" | La página no llegó al servidor local o OpenCode no está disponible | Mira http://127.0.0.1:8787/api/health (`think: true`) y la consola del servidor; define `OPENCODE_CLI` si el CLI está en otro sitio |
 | El bot responde pero sin contexto del proyecto | El bot elegido no tiene carpeta de proyecto o agente asociado | Elige en la página el bot de Rune dueño del proyecto |
 
-El CLI de OpenCode es necesario en esta parte (por defecto `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`; define `OPENCODE_CLI` en `.env` si está en otro sitio). No hace falta `npm install`.
+El CLI de OpenCode es necesario en esta parte (por defecto en Windows `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`; en Linux/macOS `opencode` desde el PATH; define `OPENCODE_CLI` en `.env` solo si está en otro sitio). No hace falta `npm install`.
 
 Eso es toda la configuración: la parte 1 da la llamada, la parte 2 deja que el agente use el bot, y solo se necesita la clave del proveedor.
 

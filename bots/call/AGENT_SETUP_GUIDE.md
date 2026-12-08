@@ -58,8 +58,8 @@ Before configuring, an OpenCode agent should verify:
    ```
 2. **No external `npm install` needed:** `bots/call/` uses zero npm packages on the server (only `node:*` builtins). The browser UI loads `livekit-client@2.26.2` and `@elevenlabs/client@0.16.0` from `esm.sh` at runtime.
 3. **OpenCode CLI** (needed for `think_with_opencode`):
-   - Default path on Windows: `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`
-   - If installed elsewhere or on Linux/macOS, set `OPENCODE_CLI=/path/to/opencode` in `.env`.
+   - Default on Windows: the desktop app's bundled `opencode-cli.exe` (`%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`)
+   - Default on Linux/macOS: `opencode` on PATH. Set `OPENCODE_CLI=/path/to/opencode` in `.env` only if it is not on PATH.
 4. **Nothing else.** No tunnel binary and no extra port.
 
 ---
@@ -111,7 +111,7 @@ Then, in the **ElevenLabs dashboard** for that agent:
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `PORT` | `8787` | Call page + API port (loopback only) |
-| `OPENCODE_CLI` | `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe` | OpenCode CLI binary |
+| `OPENCODE_CLI` | bundled exe on Windows; `opencode` on PATH on Linux/macOS | OpenCode CLI binary |
 | `OPENCODE_SERVE_PORT` | `4578` | Private `opencode serve` that answers `think_with_opencode` |
 | `FISH_API_BASE` / `OPENAI_API_BASE` / `ELEVENLABS_API_BASE` / `XAI_API_BASE` | provider defaults | Point a provider at a proxy or a test server |
 

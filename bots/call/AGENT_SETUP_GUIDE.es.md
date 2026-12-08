@@ -58,8 +58,8 @@ Antes de configurar, un agente OpenCode debería verificar:
    ```
 2. **No hace falta `npm install`:** el servidor de `bots/call/` no usa ningún paquete de npm (solo módulos `node:*`). La interfaz del navegador carga `livekit-client@2.26.2` y `@elevenlabs/client@0.16.0` desde `esm.sh` en tiempo de ejecución.
 3. **CLI de OpenCode** (necesaria para `think_with_opencode`):
-   - Ruta por defecto en Windows: `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`
-   - Si está instalada en otro sitio o en Linux/macOS, define `OPENCODE_CLI=/ruta/a/opencode` en `.env`.
+   - Por defecto en Windows: la `opencode-cli.exe` integrada (`%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`)
+   - Por defecto en Linux/macOS: `opencode` en el PATH. Define `OPENCODE_CLI=/ruta/a/opencode` en `.env` solo si no está en el PATH.
 4. **Nada más.** Ni binario de túnel ni ningún puerto adicional.
 
 ---
@@ -111,7 +111,7 @@ Después, en el **panel de ElevenLabs** de ese agente:
 | Variable | Valor por defecto | Para qué sirve |
 | --- | --- | --- |
 | `PORT` | `8787` | Puerto de la página de llamada y la API (solo loopback) |
-| `OPENCODE_CLI` | `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe` | Binario de la CLI de OpenCode |
+| `OPENCODE_CLI` | exe integrada en Windows; `opencode` en el PATH en Linux/macOS | Binario de la CLI de OpenCode |
 | `OPENCODE_SERVE_PORT` | `4578` | `opencode serve` privado que responde a `think_with_opencode` |
 | `FISH_API_BASE` / `OPENAI_API_BASE` / `ELEVENLABS_API_BASE` / `XAI_API_BASE` | los del proveedor | Apuntar un proveedor a un proxy o a un servidor de pruebas |
 

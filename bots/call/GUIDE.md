@@ -72,11 +72,12 @@ Ask something that needs the project, e.g. "ask OpenCode what the README of this
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| The agent never calls the tool | Tool missing, added as a webhook, or the agent was not republished | Re-add it as a **Client Tool** (`question` required, `context` optional) and **Publish** |
+| The agent never calls the tool, or says the call syntax out loud (`call:think_with_opencode{...}`) | Tool missing, added as a **webhook** (not a Client Tool), or the agent was not republished | Re-add it as a **Client Tool** (`question` required, `context` optional) and **Publish**. A webhook with an empty URL never answers over the voice channel |
+| The call goes through but the agent says it cannot access the hardware/files, or answers generically | Older builds read the tool arguments from the wrong field (`params`) or did not resolve the real bot on Linux (database path) | Update the plugin, reload via **Settings › Extensions › Plugins › bots › Reload**, and confirm `client_tool: call` / `client_tool: result` with `ok:true` in `rune-call-diag.log` |
 | "I could not do that right now" | The page could not reach the local server, or OpenCode is not available | Check http://127.0.0.1:8787/api/health (`think: true`) and the server console; set `OPENCODE_CLI` if the CLI is elsewhere |
 | The bot answers but without project context | The selected bot has no project folder or agent attached | Pick the Rune bot that owns the project in the call page |
 
-The OpenCode CLI is required for this part (default `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`; set `OPENCODE_CLI` in `.env` if it lives elsewhere). No npm install is involved.
+The OpenCode CLI is required for this part (default on Windows `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`; on Linux/macOS `opencode` on PATH; set `OPENCODE_CLI` in `.env` only if it lives elsewhere). No npm install is involved.
 
 That is the whole setup: Part 1 gives you the call, Part 2 lets the agent use the bot, and only the provider key is needed.
 

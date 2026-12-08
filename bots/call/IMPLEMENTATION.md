@@ -209,7 +209,7 @@ Routes:
 | `GET /api/transcript/:sid` | Fish session transcript. |
 
 Bridge block (`if (isMain && process.env.BRIDGE_TOOL_TOKEN)`): reads optional `projects.json`, resolves the OpenCode CLI
-(`OPENCODE_CLI` or `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`), creates
+(`defaultCli()`: `OPENCODE_CLI`, else the desktop app's bundled exe on Windows, else `opencode` on PATH), creates
 `createBridge({token, projects, run: cliRunner({cli}), storeFile: jobs.json})`, lists models, starts `opencode serve`
 on `OPENCODE_SERVE_PORT` (default 4578) via `lib/ocserve.mjs`, then `createLlm` and `createThink`, and listens on
 `BRIDGE_PORT` (default 8788) with a tiny router: `/v1/*` → LLM, `/fish/tools/think_with_opencode` → think, everything
@@ -241,7 +241,7 @@ the tunnel points at the other process.
   `state / plugin.bots / bots`, and exposes exactly `id, name, description, avatarId, material, color, model, pinned`.
   Fallback: `~/.config/opencode/agents/bot-*.md` frontmatter. `runeBotRuntime(id)` is server-only and returns
   `{agent: id, directory, permission: "full"|"ask"}` — this is how a bot is run as itself. 30 s cache;
-  `RUNE_OPENCODE_DIR` overrides the data dir for tests.
+  `RUNE_OPENCODE_DIR` overrides the data dir for tests. Data dir by platform: `%APPDATA%\rune-opencode` on Windows, `~/Library/Application Support/rune-opencode` on macOS, `$XDG_DATA_HOME/rune-opencode` (default `~/.local/share/rune-opencode`) on Linux.
 - **`persona.mjs` — `buildPersona`, `cleanInstructions`, `sharedPart`.** One Fish agent serves every bot: identity,
   language rule, the user's per-bot instructions and (when the agent prompt exists) its shared part minus the
   "Eres Nyx…" line become `{system_prompt, first_message}` overrides. `STYLE` is the fallback voice style for
@@ -300,7 +300,7 @@ the tunnel points at the other process.
 | `BRIDGE_TOOL_TOKEN` | Bearer token for the bridge/think/LLM ports and the webhook tools; ≥16 chars. Also required for the bridge block to start at all. |
 | `BRIDGE_PORT` | Public tunnel target; default **8788**. |
 | `OPENCODE_SERVE_PORT` | Private `opencode serve`; default 4578. The plugin also passes a free port in the child env. |
-| `OPENCODE_CLI` | Path to `opencode-cli.exe`; default `%LOCALAPPDATA%\Programs\ai.opencode.desktop\resources\opencode-cli.exe`. |
+| `OPENCODE_CLI` | Path to the OpenCode CLI; default: bundled `opencode-cli.exe` on Windows, `opencode` on PATH elsewhere. |
 | `PORT` | Page server port; the plugin always passes a free one. Default 8787 when started by hand. |
 | `LLM_DEFAULT_MODEL` | Default reasoning model; else the first of `opencode models`. |
 | `OPENAI_API_KEY` | Enables the OpenAI Realtime provider and `/api/test/openai`. |
