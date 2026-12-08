@@ -92,12 +92,14 @@ export class CallClient extends EventTarget {
     }
     const sid = this.#sid;
     if (!sid) { await reply({ status: 'failed', summary: 'No hay una sesión activa.' }, true); return; }
-    let args = ev?.arguments ?? ev?.parameters ?? {};
+    let args = ev?.params ?? ev?.arguments ?? ev?.parameters ?? {}; // Fish wire protocol: client_tool.call carries `params`
     if (typeof args === 'string') { try { args = JSON.parse(args); } catch { args = {}; } }
     const question = typeof args?.question === 'string' ? args.question : '';
     const context = typeof args?.context === 'string' ? args.context : '';
+    this.#diag('client_tool: call', { tool: toolName, argsKeys: Object.keys(args || {}), questionLen: question.length });
     this.#emit('agentState', 'thinking');
     const tr = await this.#api(`/api/fish/think/${sid}`, { question, context }).catch(() => null);
+    this.#diag('client_tool: result', { ok: !!tr?.ok, status: tr?.ok ? tr.data?.status : tr?.status || null });
     if (tr?.ok && tr.data && typeof tr.data === 'object') {
       await reply({ status: tr.data.status, summary: tr.data.summary, note: tr.data.note }, false);
     } else {
