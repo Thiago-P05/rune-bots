@@ -10,7 +10,7 @@
   skill/tool hunting for the syntax, so the summary still lands when no `rune-ui` skill is installed
   (incident 2026-12-09: the summary turn hung scanning the disk for `SKILL.md`).
 
- - 2026-12-08
+## 0.7.2 - 2026-12-08
 
 ### Voice calls
 
