@@ -2116,17 +2116,38 @@ module.exports = plugin.defineWindow((ctx) => {
 		}
 		openChat(fresh);
 		const dur = formatCallDuration(entry.durationSec);
+		// End-of-call visual summary: one native ```ui outline (host rune-ui renderer) before the prose,
+		// so the call closes with a tidy card in the timeline instead of a wall of text. Parts only:
+		// box/item {tone}/kv/chips, compact budgets, no invented colors or sizes.
+		// Self-contained on purpose: the template below IS the syntax (host catalog: row/col/box/item/kv/
+		// chips...), so the summary turn never depends on a `rune-ui` skill being installed. With the skill
+		// missing, a bot once went hunting for it across disk and hung the run mid-summary (2026-12-09);
+		// the no-tools instruction in the note is the guard. Keep the template in sync with the host skill.
+		const uiNote = [
+			"",
+			"",
+			"Antes de la transcripcion, incluye exactamente un bloque ```ui con el resumen visual de la llamada (outline nativo de Rune). Escribelo directamente con esta plantilla: NO cargues skills, NO uses herramientas ni leas archivos para buscar la sintaxis de ui; ya la tienes aqui. Rellena solo los textos <entre comillas angulares> y los datos kv; un item por punto acordado o pendiente; maximo 30 lineas; hijos indentados con 2 espacios; no inventes colores ni tamanos, el tono va solo entre llaves {done|proposal|risk|working}.",
+			"```ui",
+			"box Llamada de voz",
+			"  item {done} <punto acordado o hecho>",
+			"  item {proposal} <pendiente, si hay>",
+			"  kv Duracion: <duracion>",
+			"  kv Proveedor: <proveedor>",
+			"  chips voz, resumen",
+			"```",
+			"Despues, el resumen en prosa (2-3 puntos) y la transcripcion literal en cita.",
+		].join("\n");
 		const lines = Array.isArray(entry.transcript) ? entry.transcript : [];
 		const file = typeof entry.transcriptFile === "string" && entry.transcriptFile !== "" ? entry.transcriptFile : "";
 		let prompt;
 		if (file !== "") {
 			// Compact 1-line prompt: the verbatim transcript lives in the bot's own calls/ folder (next to MEMORY.md).
-			prompt = `📞 Llamada de voz (${dur} · ${entry.provider || "voice"}). Lee "${file}" y responde con un resumen breve (2-3 puntos) seguido de la transcripción literal en un bloque de cita Markdown.`;
+			prompt = `📞 Llamada de voz (${dur} · ${entry.provider || "voice"}). Lee "${file}" y responde con un resumen breve (2-3 puntos) seguido de la transcripción literal en un bloque de cita Markdown.` + uiNote;
 		} else if (lines.length > 0) {
 			const formatted = lines
 				.map((item) => `- **${item.who === "you" ? "You" : (bot.name || entry.botName || "Bot")}**: ${String(item.text || "").replace(/\s+/g, " ").trim()}`)
 				.join("\n");
-			prompt = `📞 Llamada de voz (${dur} · ${entry.provider || "voice"}). Resume en 2-3 puntos y muestra la transcripción:\n\n${formatted}`;
+			prompt = `📞 Llamada de voz (${dur} · ${entry.provider || "voice"}). Resume en 2-3 puntos y muestra la transcripción:\n\n${formatted}` + uiNote;
 		} else {
 			prompt = `📞 Llamada de voz terminada (${dur} · ${entry.provider || "voice"}).`;
 		}
