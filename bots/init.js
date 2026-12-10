@@ -859,7 +859,45 @@ module.exports = plugin.defineWindow((ctx) => {
 				taken[agent.id] = true;
 			}
 		}
-		const id = Model.slug(spec.name, taken);
+		// Adoption: an existing server agent (made by hand, or a bot file written by a
+		// previous attempt whose record was never saved) becomes a bot as-is: its file
+		// is left untouched and no wait for it to load is needed, because it already did.
+		const adoptId = typeof spec.agentId === "string" ? spec.agentId.trim() : "";
+		const adopting = adoptId !== "";
+		let existingAgent = null;
+		let canonicalId = adoptId;
+		if (adopting) {
+			if (adoptId.length > 64 || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(adoptId)) {
+				fail(t("new.adoptInvalid"));
+				return null;
+			}
+			if (all[adoptId] != null) {
+				fail(t("new.adoptAlreadyBot"));
+				return null;
+			}
+			// Resolved from the list already fetched above: the single-agent endpoint
+			// is not supported by every server version, and some servers list agents
+			// by name rather than id (match either, any case).
+			const wanted = adoptId.toLowerCase();
+			const listed = Model.listOf(json);
+			existingAgent =
+				(Array.isArray(listed) ? listed : []).find(
+					(a) =>
+						a != null &&
+						typeof a === "object" &&
+						((typeof a.id === "string" && a.id.toLowerCase() === wanted) ||
+							(typeof a.name === "string" && a.name.toLowerCase() === wanted)),
+				) ?? null;
+			if (existingAgent == null) {
+				fail(t("new.adoptNotFound"));
+				return null;
+			}
+			// The record must point at the id the server uses, not at what was typed.
+			const listedId = typeof existingAgent.id === "string" && existingAgent.id !== "" ? existingAgent.id : "";
+			const listedName = typeof existingAgent.name === "string" && existingAgent.name !== "" ? existingAgent.name : "";
+			canonicalId = listedId !== "" ? listedId : listedName !== "" ? listedName : adoptId;
+		}
+		const id = adopting ? canonicalId : Model.slug(spec.name, taken);
 		const base = spec.base ?? "build";
 		const bot = {
 			id,
@@ -890,12 +928,27 @@ module.exports = plugin.defineWindow((ctx) => {
 				bot.serverKey = key;
 			}
 		}
+		if (adopting) {
+			bot.owned = false;
+			bot.instructions = "";
+			bot.model = Model.agentModel(existingAgent);
+			if (!spec.avatarId) {
+				bot.avatarId = "cat";
+				bot.color = Avatar.defaultColor("cat");
+			}
+			if (!spec.name) {
+				bot.name = canonicalId;
+			}
+			if (!spec.description) {
+				bot.description = Model.agentDescription(existingAgent) || bot.name;
+			}
+		}
 		const writeErr = await writeBot(id, bot);
 		if (writeErr != null) {
 			fail(writeErr);
 			return null;
 		}
-		if (!(await waitAgent(id))) {
+		if (!adopting && !(await waitAgent(id))) {
 			fail(t("toast.agentNotLoaded"));
 			return null;
 		}
