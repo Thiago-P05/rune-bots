@@ -27,6 +27,7 @@ const SIZES = { small: 32, medium: 48, large: 60 };
 const draft = { avatar: "cat", material: "solid", color: "#f8a01c", model: "", permission: "ask", base: "build", busy: false };
 let draftEditors = null; // { name, description, instructions } editors, created on first render
 let rootEditor = null;
+let rootEditorSavedRoot = null;
 let remoteUrlEditor = null;
 let remoteTokenEditor = null;
 
@@ -1554,11 +1555,16 @@ function settings(view, _props) {
   const savedRoot = typeof prefs.botsRoot === "string" ? prefs.botsRoot : "";
   if (rootEditor === null) {
     rootEditor = deps.ctx.CreateEditor(savedRoot);
+    rootEditorSavedRoot = savedRoot;
     rootEditor.Changed.Connect(() => {
       deps.changed.Fire();
     });
-  } else if (rootEditor.Text() === "" && savedRoot !== "") {
+  } else if (savedRoot !== rootEditorSavedRoot) {
+    // The saved value changed elsewhere (e.g. prepareFolder stored the companion
+    // default root): follow it. An emptied field stays empty, so clearing the
+    // folder to save it unset is actually possible.
     rootEditor.SetText(savedRoot);
+    rootEditorSavedRoot = savedRoot;
   }
   const savedRemoteUrl = typeof prefs.botsRemoteUrl === "string" ? prefs.botsRemoteUrl : "";
   const savedRemoteToken = typeof prefs.botsRemoteToken === "string" ? prefs.botsRemoteToken : "";
