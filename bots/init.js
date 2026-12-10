@@ -785,7 +785,25 @@ module.exports = plugin.defineWindow((ctx) => {
 				taken[agent.id] = true;
 			}
 		}
-		const id = Model.slug(spec.name, taken);
+		// Adoption: an existing server agent (made by hand, or a bot file written by a
+		// previous attempt whose record was never saved) becomes a bot as-is: its file
+		// is left untouched and no wait for it to load is needed, because it already did.
+		const adoptId = typeof spec.agentId === "string" ? spec.agentId.trim() : "";
+		const adopting = adoptId !== "";
+		let existingAgent = null;
+		if (adopting) {
+			if (adoptId.length > 64 || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(adoptId) || all[adoptId] != null) {
+				fail(t("new.adoptInvalid"));
+				return null;
+			}
+			const [found, foundErr] = await Chat.agent(deps, adoptId);
+			if (foundErr != null || found == null || typeof found !== "object") {
+				fail(foundErr ?? t("new.adoptInvalid"));
+				return null;
+			}
+			existingAgent = found;
+		}
+		const id = adopting ? adoptId : Model.slug(spec.name, taken);
 		const base = spec.base ?? "build";
 		const bot = {
 			id,
@@ -810,12 +828,27 @@ module.exports = plugin.defineWindow((ctx) => {
 			routineMeta: spec.routineMeta ?? {},
 			createdAt: spec.createdAt ?? Model.now(),
 		};
+		if (adopting) {
+			bot.owned = false;
+			bot.instructions = "";
+			bot.model = Model.agentModel(existingAgent);
+			if (!spec.avatarId) {
+				bot.avatarId = "cat";
+				bot.color = Avatar.defaultColor("cat");
+			}
+			if (!spec.name) {
+				bot.name = adoptId;
+			}
+			if (!spec.description) {
+				bot.description = Model.agentDescription(existingAgent) || bot.name;
+			}
+		}
 		const writeErr = await writeBot(id, bot);
 		if (writeErr != null) {
 			fail(writeErr);
 			return null;
 		}
-		if (!(await waitAgent(id))) {
+		if (!adopting && !(await waitAgent(id))) {
 			fail(t("toast.agentNotLoaded"));
 			return null;
 		}

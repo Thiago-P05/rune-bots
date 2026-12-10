@@ -102,6 +102,8 @@
   "config.adopted": "An existing agent: managed by OpenCode, read-only here.",
   "config.remove": "Remove bot",
   "new.title": "New bot",
+  "new.agentId.placeholder": "Existing agent ID (optional, e.g. bot-carlos)",
+  "new.adoptInvalid": "That agent does not exist on the server, or is already a bot.",
   "new.description": "A persistent agent with its own avatar and one continuous chat.",
   "new.base": "Base",
   "new.base.build": "Build",

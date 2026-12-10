@@ -689,6 +689,7 @@ function newDialog(view, _props) {
       name: deps.ctx.CreateEditor(""),
       description: deps.ctx.CreateEditor(""),
       instructions: deps.ctx.CreateEditor(""),
+      agentId: deps.ctx.CreateEditor(""),
     };
   }
   const editors = draftEditors;
@@ -703,6 +704,7 @@ function newDialog(view, _props) {
     ]),
     ui.field({ key: "name", editor: editors.name, placeholder: deps.t("config.name") }),
     ui.field({ key: "description", editor: editors.description, placeholder: deps.t("config.description") }),
+    ui.field({ key: "agentId", editor: editors.agentId, placeholder: deps.t("new.agentId.placeholder") }),
     Panel.multilineField(view, "instructions", editors.instructions, 96, deps.t("config.instructions.placeholder")),
     Panel.avatarGrid(view, draft.avatar, draft.material, draft.color, (id) => {
       draft.avatar = id;
@@ -763,7 +765,9 @@ function newDialog(view, _props) {
         variant: "primary",
         loading: draft.busy,
         onPress: async () => {
-          const name = Model.trim(editors.name.Text());
+          const typedName = Model.trim(editors.name.Text());
+          const adoptId = Model.trim(editors.agentId.Text());
+          const name = typedName !== "" ? typedName : adoptId;
           if (name === "") {
             deps.toast.Show({ title: deps.t("toast.error"), description: deps.t("new.nameRequired"), variant: "error" });
             return;
@@ -775,6 +779,7 @@ function newDialog(view, _props) {
           deps.changed.Fire();
           const made = await deps.createBot({
             name,
+            agentId: adoptId !== "" ? adoptId : undefined,
             description: Model.oneLine(editors.description.Text()),
             instructions: Model.trim(editors.instructions.Text()),
             model: draft.model,
@@ -790,6 +795,7 @@ function newDialog(view, _props) {
             editors.name.SetText("");
             editors.description.SetText("");
             editors.instructions.SetText("");
+            editors.agentId.SetText("");
             dialog.Close();
             deps.openChat(made);
           }
