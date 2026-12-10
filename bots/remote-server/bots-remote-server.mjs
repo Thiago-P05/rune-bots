@@ -34,6 +34,8 @@ const PORT = Number(process.env.BOTS_REMOTE_PORT || 8789);
 const HOME = process.env.BOTS_HOME || os.homedir();
 const CONFIG_DIR = process.env.BOTS_CONFIG_DIR || path.join(HOME, '.config', 'opencode');
 const BOTS_ROOT = process.env.BOTS_ROOT || path.join(HOME, 'OpenCode Bots');
+const OPENCODE_URL = process.env.BOTS_OPENCODE_URL || '';
+const OPENCODE_PASSWORD = process.env.BOTS_OPENCODE_PASSWORD || '';
 const PLATFORM = process.platform === 'win32' ? 'windows' : 'linux';
 const MAX_BODY = 64 * 1024 * 1024;
 const MAX_KNOWLEDGE_FILE = 524288;
@@ -242,6 +244,63 @@ function handleEnsureDir(body) {
   return { ok: true, path: target };
 }
 
+// The plugin only needs these OpenCode calls while remote mode is on. Anything
+// else is refused: the companion token must not become full control of the
+// serve process (tools, MCP, arbitrary sessions).
+const OC_ALLOW = [
+  { method: 'GET', re: /^\/api\/agent$/ },
+  { method: 'GET', re: /^\/api\/agent\/[^/?#]+$/ },
+  { method: 'GET', re: /^\/api\/location(\?|$)/ },
+  { method: 'GET', re: /^\/api\/session\/[^/?#]+\/message(\?|$)/ },
+  { method: 'GET', re: /^\/api\/experimental\/automation(\?|$)/ },
+  { method: 'POST', re: /^\/api\/session$/ },
+  { method: 'POST', re: /^\/api\/session\/[^/?#]+\/(prompt|compact|interrupt|agent|move|model)$/ },
+  { method: 'POST', re: /^\/api\/experimental\/automation$/ },
+  { method: 'POST', re: /^\/api\/experimental\/automation\/[^/?#]+\/[a-z-]+$/ },
+  { method: 'PATCH', re: /^\/api\/session\/[^/?#]+$/ },
+  { method: 'PATCH', re: /^\/api\/project\/[^/?#]+$/ },
+  { method: 'DELETE', re: /^\/api\/experimental\/automation\/[^/?#]+$/ },
+];
+function ocAllowed(method, pathname) {
+  return OC_ALLOW.some((entry) => entry.method === method && entry.re.test(pathname));
+}
+
+// Proxies one allowlisted OpenCode call to the local serve process. The serve
+// password (if any) stays on this machine: the plugin only sends the companion
+// token, never the serve password.
+async function handleOc(body, finish) {
+  const method = String(body.method || 'GET').toUpperCase();
+  const p = typeof body.path === 'string' ? body.path : '';
+  const pathname = p.split('?')[0];
+  if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method) || !p.startsWith('/') || p.startsWith('//')) {
+    return finish(400, { error: 'bad proxy request' });
+  }
+  if (!ocAllowed(method, pathname)) {
+    return finish(403, { error: 'path not allowed: ' + method + ' ' + pathname });
+  }
+  if (!OPENCODE_URL) {
+    return finish(200, { status: 502, body: { error: 'opencode proxy not configured (set BOTS_OPENCODE_URL)' } });
+  }
+  const headers = {};
+  if (OPENCODE_PASSWORD) headers.authorization = 'Basic ' + Buffer.from('opencode:' + OPENCODE_PASSWORD).toString('base64');
+  const hasBody = body.body != null && method !== 'GET';
+  if (hasBody) headers['content-type'] = 'application/json';
+  try {
+    const upstream = await fetch(OPENCODE_URL.replace(/\/+$/, '') + p, {
+      method,
+      headers,
+      body: hasBody ? JSON.stringify(body.body) : undefined,
+      signal: AbortSignal.timeout(60000),
+    });
+    const text = await upstream.text();
+    let parsed;
+    try { parsed = JSON.parse(text); } catch { parsed = text; }
+    return finish(200, { status: upstream.status, body: parsed });
+  } catch (e) {
+    return finish(200, { status: 502, body: { error: 'opencode unreachable: ' + String(e.message || e).slice(0, 160) } });
+  }
+}
+
 function sendJson(res, code, obj) {
   const body = JSON.stringify(obj);
   res.writeHead(code, { 'content-type': 'application/json' });
@@ -262,7 +321,7 @@ const server = http.createServer((req, res) => {
   };
   try {
     if (route === 'GET /health') {
-      return finish(200, { ok: true, home: HOME, configDir: CONFIG_DIR, defaultRoot: BOTS_ROOT, platform: PLATFORM });
+      return finish(200, { ok: true, home: HOME, configDir: CONFIG_DIR, defaultRoot: BOTS_ROOT, platform: PLATFORM, openCodeUrl: OPENCODE_URL || null });
     }
     if (route === 'GET /knowledge') return finish(200, handleReadKnowledge(url));
     if (req.method !== 'POST') return finish(404, { error: 'not found' });
@@ -277,6 +336,7 @@ const server = http.createServer((req, res) => {
         if (route === 'POST /write-skill') return finish(200, handleWriteSkill(body));
         if (route === 'POST /remove-skill') return finish(200, handleRemoveSkill(body));
         if (route === 'POST /ensure-dir') return finish(200, handleEnsureDir(body));
+        if (route === 'POST /oc') return handleOc(body, finish);
         return finish(404, { error: 'not found' });
       } catch (e) {
         return finish(e.status || 500, { error: String(e.message || e).slice(0, 200) });

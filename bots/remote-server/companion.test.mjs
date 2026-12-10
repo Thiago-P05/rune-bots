@@ -12,6 +12,8 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bots-remote-test-'));
 const configDir = path.join(home, '.config', 'opencode');
 let base = '';
 let child = null;
+let upstream = null;
+let upstreamAuth = '';
 
 const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
 function call(method, p, body, token) {
@@ -21,9 +23,16 @@ function call(method, p, body, token) {
 }
 
 before(async () => {
+  upstream = http.createServer((req, res) => {
+    upstreamAuth = req.headers.authorization || '';
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: 'bot-carlos', name: 'Bot-carlos' }] }));
+  });
+  await new Promise((r) => upstream.listen(0, '127.0.0.1', r));
+  const upstreamUrl = 'http://127.0.0.1:' + upstream.address().port;
   const serverFile = fileURLToPath(new URL('./bots-remote-server.mjs', import.meta.url));
   child = spawn(process.execPath, [serverFile], {
-    env: { ...process.env, BOTS_REMOTE_TOKEN: TOKEN, BOTS_REMOTE_PORT: '0', BOTS_HOME: home },
+    env: { ...process.env, BOTS_REMOTE_TOKEN: TOKEN, BOTS_REMOTE_PORT: '0', BOTS_HOME: home, BOTS_OPENCODE_URL: upstreamUrl, BOTS_OPENCODE_PASSWORD: 'serve-pw' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   base = await new Promise((resolve, reject) => {
@@ -41,6 +50,7 @@ before(async () => {
 
 after(() => {
   if (child) child.kill();
+  if (upstream) upstream.close();
   fs.rmSync(home, { recursive: true, force: true });
 });
 
@@ -54,6 +64,7 @@ test('health requires the token and reports server paths', async () => {
   assert.equal(j.configDir, configDir);
   assert.equal(j.home, home);
   assert.ok(j.defaultRoot.startsWith(home));
+  assert.ok(typeof j.openCodeUrl === 'string' && j.openCodeUrl.startsWith('http://127.0.0.1:'));
 });
 
 test('write-pack writes memory, archive and topics; traversal is rejected', async () => {
@@ -98,6 +109,24 @@ test('knowledge write and read round-trip, skill write and remove', async () => 
   assert.equal(fs.readFileSync(path.join(configDir, 'skills', 'my-skill', 'SKILL.md'), 'utf8'), '# Skill\n');
   assert.equal((await call('POST', '/remove-skill', { skillId: 'my-skill' })).status, 200);
   assert.equal(fs.existsSync(path.join(configDir, 'skills', 'my-skill')), false);
+});
+
+test('oc proxy envelopes the upstream status/body and injects serve auth', async () => {
+  const r = await call('POST', '/oc', { method: 'GET', path: '/api/agent' });
+  assert.equal(r.status, 200);
+  const j = await r.json();
+  assert.equal(j.status, 200);
+  assert.equal(j.body.data[0].id, 'bot-carlos');
+  const expected = 'Basic ' + Buffer.from('opencode:serve-pw').toString('base64');
+  assert.equal(upstreamAuth, expected);
+  const bad = await call('POST', '/oc', { method: 'GET', path: 'https://evil.example/api/agent' });
+  assert.equal(bad.status, 400);
+  const notAllowed = await call('POST', '/oc', { method: 'POST', path: '/api/mcp' });
+  assert.equal(notAllowed.status, 403);
+  const toolRun = await call('POST', '/oc', { method: 'POST', path: '/api/session/s1/shell' });
+  assert.equal(toolRun.status, 403);
+  const okSession = await call('POST', '/oc', { method: 'POST', path: '/api/session' });
+  assert.equal(okSession.status, 200);
 });
 
 test('unknown route is 404 and bad token on POST is 401', async () => {
