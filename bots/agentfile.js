@@ -135,6 +135,37 @@ const REMOVE = "$ErrorActionPreference = 'Stop'; "
   + "if (-not (Get-ChildItem -LiteralPath $topics -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $topics -Force -ErrorAction SilentlyContinue } }; "
   + "if (-not (Get-ChildItem -LiteralPath $m -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $m -Force -ErrorAction SilentlyContinue }";
 
+// PowerShell must not receive scripts via -Command: powershell.exe re-parses its own
+// command line, and embedded double quotes (the newline/tab splits in the writers below)
+// truncate the script there, leaving it waiting on stdin forever. -EncodedCommand
+// (UTF-16LE base64) contains no quotes at all, so no quoting layer can mangle it.
+// Execution policy does not apply to inline commands, so Bypass goes with the switch.
+const B64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+function base64Bytes(bytes) {
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 3) {
+    const a = bytes[i];
+    const hasB = i + 1 < bytes.length;
+    const hasC = i + 2 < bytes.length;
+    const b = hasB ? bytes[i + 1] : 0;
+    const c = hasC ? bytes[i + 2] : 0;
+    out += B64_ALPHABET[a >> 2] + B64_ALPHABET[((a & 3) << 4) | (b >> 4)];
+    out += hasB ? B64_ALPHABET[((b & 15) << 2) | (c >> 6)] : "=";
+    out += hasC ? B64_ALPHABET[c & 63] : "=";
+  }
+  return out;
+}
+
+F.powershellArgs = function powershellArgs(script) {
+  const bytes = new Array(script.length * 2);
+  for (let i = 0; i < script.length; i++) {
+    const code = script.charCodeAt(i);
+    bytes[i * 2] = code & 255;
+    bytes[i * 2 + 1] = (code >> 8) & 255;
+  }
+  return ["-NoProfile", "-NonInteractive", "-EncodedCommand", base64Bytes(bytes)];
+};
+
 // Unknown values are ignored: callers pass the host's platform string, which may be "macos" or "web".
 F.setPlatform = function setPlatform(value) {
   if (value === "windows" || value === "linux") {
@@ -148,7 +179,7 @@ F.platform = async function detectPlatform(process) {
   if (platform == null) {
     const out = await process.RunAsync({
       program: "powershell",
-      args: ["-NoProfile", "-NonInteractive", "-Command", "exit [int]($env:OS -ne 'Windows_NT')"],
+      args: F.powershellArgs("exit [int]($env:OS -ne 'Windows_NT')"),
       timeout: 20,
     });
     platform = out.ok ? "windows" : "linux";
@@ -161,7 +192,7 @@ async function run(process, script, env) {
   const spec = (await F.platform(process)) === "windows"
     ? {
         program: "powershell",
-        args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        args: F.powershellArgs(script),
         env,
         timeout: 20,
       }
@@ -181,7 +212,7 @@ async function runStdin(process, script, env, input) {
   const spec = (await F.platform(process)) === "windows"
     ? {
         program: "powershell",
-        args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        args: F.powershellArgs(script),
         env,
         stdin: input,
         timeout: 30,

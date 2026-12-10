@@ -27,7 +27,7 @@ local function run(process: any, script: string, env: { [string]: string }): (st
 	if isWin() then
 		spec = {
 			program = "powershell",
-			args = { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script },
+			args = AgentFile.powershellArgs(script),
 			env = env,
 			timeout = 20,
 		}
