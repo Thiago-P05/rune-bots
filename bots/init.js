@@ -72,6 +72,11 @@ module.exports = plugin.defineWindow((ctx) => {
 	}
 	AgentFile.setPlatform(value);
 	Workspace.setPlatform(value);
+	try {
+		AgentFile.setHttp(ctx.GetService("Http"));
+	} catch (e) {
+		// No Http service: remote bots mode stays unavailable; local files still work.
+	}
 
 	Avatar.setImages(ctx.GetService("Images"));
 
@@ -97,6 +102,7 @@ module.exports = plugin.defineWindow((ctx) => {
 	let call = null;
 	const bots = store.Value("bots", {});
 	const prefs = store.Value("prefs", { sidebarSize: "medium", followPointer: true, defaultMaterial: "solid", recent: [] });
+	AgentFile.setRemote({ url: getPrefs().botsRemoteUrl, token: getPrefs().botsRemoteToken });
 	const changed = ctx.CreateSignal();
 	let agentsVersion = 0;
 	const anim = ctx.CreateSignal();
@@ -1259,6 +1265,16 @@ module.exports = plugin.defineWindow((ctx) => {
 		toast.Show({ title: t("workspace.moved"), variant: "success" });
 	}
 
+	async function setRemoteBots(url, token) {
+		const cleanUrl = typeof url === "string" ? url.trim().replace(/\/+$/, "") : "";
+		const cleanToken = typeof token === "string" ? token.trim() : "";
+		AgentFile.setRemote({ url: cleanUrl, token: cleanToken });
+		setPref("botsRemoteUrl", cleanUrl === "" ? undefined : cleanUrl);
+		setPref("botsRemoteToken", cleanToken === "" || cleanUrl === "" ? undefined : cleanToken);
+		toast.Show({ title: t("toast.saved"), variant: "success" });
+		return true;
+	}
+
 	async function setBotsRoot(path) {
 		const root = Workspace.trim(path);
 		if (root === "") {
@@ -1777,6 +1793,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		newConversation,
 		moveChat,
 		setBotsRoot,
+		setRemoteBots,
 		pickDirectory,
 		system,
 		runRoutine,

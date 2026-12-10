@@ -27,6 +27,8 @@ const SIZES = { small: 32, medium: 48, large: 60 };
 const draft = { avatar: "cat", material: "solid", color: "#f8a01c", model: "", permission: "ask", base: "build", busy: false };
 let draftEditors = null; // { name, description, instructions } editors, created on first render
 let rootEditor = null;
+let remoteUrlEditor = null;
+let remoteTokenEditor = null;
 
 // Host clock for the animation time (the Luau used os.clock()).
 function clockNow() {
@@ -1558,6 +1560,17 @@ function settings(view, _props) {
   } else if (rootEditor.Text() === "" && savedRoot !== "") {
     rootEditor.SetText(savedRoot);
   }
+  const savedRemoteUrl = typeof prefs.botsRemoteUrl === "string" ? prefs.botsRemoteUrl : "";
+  const savedRemoteToken = typeof prefs.botsRemoteToken === "string" ? prefs.botsRemoteToken : "";
+  if (remoteUrlEditor === null) {
+    remoteUrlEditor = deps.ctx.CreateEditor(savedRemoteUrl);
+    remoteTokenEditor = deps.ctx.CreateEditor(savedRemoteToken);
+  }
+  const saveRemote = async () => {
+    if (typeof deps.setRemoteBots === "function") {
+      await deps.setRemoteBots(remoteUrlEditor.Text(), remoteTokenEditor.Text());
+    }
+  };
   const saveRoot = async () => {
     const path = Model.trim(rootEditor.Text());
     if ((await deps.setBotsRoot(path)) && path !== "") {
@@ -1586,6 +1599,13 @@ function settings(view, _props) {
       ui.settingsRow({ id: "root", title: deps.t("workspace.title"), description: deps.t("workspace.description") }, ui.col({ gap: 8, w: 320 }, [
         ui.field({ key: "botsRoot", editor: rootEditor, w: "full", placeholder: deps.t("workspace.placeholder"), onSubmit: saveRoot }),
         ui.row({ gap: 6, justify: "end" }, rootButtons),
+      ])),
+    ]),
+    ui.settingsList({ title: deps.t("settings.remote.title") }, [
+      ui.settingsRow({ id: "remote", title: deps.t("settings.remote.title"), description: deps.t("settings.remote.description") }, ui.col({ gap: 8, w: 320 }, [
+        ui.field({ key: "botsRemoteUrl", editor: remoteUrlEditor, w: "full", placeholder: deps.t("settings.remote.urlPlaceholder"), onSubmit: saveRemote }),
+        ui.field({ key: "botsRemoteToken", editor: remoteTokenEditor, w: "full", placeholder: deps.t("settings.remote.token"), onSubmit: saveRemote }),
+        ui.row({ gap: 6, justify: "end" }, [ui.button({ text: deps.t("settings.remote.save"), variant: "neutral", onPress: saveRemote })]),
       ])),
     ]),
     ui.settingsList({ title: deps.t("settings.appearance") }, [
