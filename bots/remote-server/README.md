@@ -12,7 +12,7 @@ one).
 
 ```sh
 TOKEN=$(openssl rand -hex 32)   # save it for the Rune setting below
-BOTS_REMOTE_TOKEN=$TOKEN node bots-remote-server.mjs
+BOTS_REMOTE_TOKEN=$TOKEN BOTS_OPENCODE_URL=http://127.0.0.1:4096 BOTS_OPENCODE_PASSWORD=<serve-password-if-any> node bots-remote-server.mjs
 ```
 
 Loopback only by default (`127.0.0.1:8789`). Do not expose it directly:
@@ -53,7 +53,10 @@ avatars and panel stay in Rune as usual.
   and workspaces under the server home) and symlinks/reparse points are
   rejected, mirroring the local shell backends.
 - Env: `BOTS_REMOTE_TOKEN` (required), `BOTS_REMOTE_HOST`, `BOTS_REMOTE_PORT`,
-  `BOTS_HOME`, `BOTS_CONFIG_DIR`, `BOTS_ROOT` (default `$HOME/OpenCode Bots`).
+  `BOTS_HOME`, `BOTS_CONFIG_DIR`, `BOTS_ROOT` (default `$HOME/OpenCode Bots`),
+  `BOTS_OPENCODE_URL` (the local serve URL to proxy plugin server calls to;
+  `/health` reports it as `openCodeUrl`) and `BOTS_OPENCODE_PASSWORD` (the
+  serve password, if any — it stays on this machine, never reaches Rune).
 
 ## Scope of the MVP
 
