@@ -22,6 +22,21 @@ reach it through an SSH tunnel from the desktop that runs Rune:
 ssh -L 8789:127.0.0.1:8789 user@your-vps
 ```
 
+## Direct over Tailscale (no SSH tunnel)
+
+If the desktop and the VPS already share a tailnet (e.g. Rune reaches the VPS
+OpenCode server over Tailscale), the tunnel is unnecessary: bind the companion
+to the VPS Tailscale IPv4 and use that as the URL in Rune. Traffic is already
+WireGuard-encrypted; the token is still required. Never expose this port with
+Tailscale Funnel (that makes it public internet-facing).
+
+```sh
+BOTS_REMOTE_HOST=100.x.x.x BOTS_REMOTE_TOKEN=$TOKEN node bots-remote-server.mjs
+```
+
+URL in Rune: `http://100.x.x.x:8789` (or the server MagicDNS name). If a host
+firewall is in the way, allow the port on the `tailscale0` interface only.
+
 ## Configure Rune
 
 Settings > Bots > **Bots server (remote)**: URL `http://127.0.0.1:8789` and the
