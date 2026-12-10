@@ -796,12 +796,13 @@ module.exports = plugin.defineWindow((ctx) => {
 				fail(t("new.adoptInvalid"));
 				return null;
 			}
-			const [found, foundErr] = await Chat.agent(deps, adoptId);
-			if (foundErr != null || found == null || typeof found !== "object") {
-				fail(foundErr ?? t("new.adoptInvalid"));
+			// Resolved from the list already fetched above: the single-agent
+			// endpoint is not supported by every server version.
+			existingAgent = Model.listOf(json).find((a) => a != null && typeof a === "object" && a.id === adoptId) ?? null;
+			if (existingAgent == null) {
+				fail(t("new.adoptInvalid"));
 				return null;
 			}
-			existingAgent = found;
 		}
 		const id = adopting ? adoptId : Model.slug(spec.name, taken);
 		const base = spec.base ?? "build";
