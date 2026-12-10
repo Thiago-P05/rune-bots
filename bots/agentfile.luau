@@ -135,6 +135,20 @@ local REMOVE = "$ErrorActionPreference = 'Stop'; "
 	.. "if (-not (Get-ChildItem -LiteralPath $topics -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $topics -Force -ErrorAction SilentlyContinue } }; "
 	.. "if (-not (Get-ChildItem -LiteralPath $m -Force -ErrorAction SilentlyContinue)) { Remove-Item -LiteralPath $m -Force -ErrorAction SilentlyContinue }"
 
+-- PowerShell must not receive scripts via -Command: powershell.exe re-parses its own
+-- command line, and embedded double quotes (the newline/tab splits in the writers below)
+-- truncate the script there, leaving it waiting on stdin forever. -EncodedCommand
+-- (UTF-16LE base64) contains no quotes at all, so no quoting layer can mangle it.
+-- Execution policy does not apply to inline commands, so Bypass goes with the switch.
+-- The writer scripts are ASCII, so expanding each byte to a UTF-16LE pair is exact here.
+function F.powershellArgs(script: string): { string }
+	local bytes: { string } = {}
+	for i = 1, #script do
+		table.insert(bytes, string.char(string.byte(script, i), 0))
+	end
+	return { "-NoProfile", "-NonInteractive", "-EncodedCommand", Model.base64(table.concat(bytes)) }
+end
+
 -- Unknown values are ignored: callers pass the host's platform string, which may be "macos" or "web".
 function F.setPlatform(value: string)
 	if value == "windows" or value == "linux" then
@@ -148,7 +162,7 @@ function F.platform(process: any): string
 	if platform == nil then
 		local out = process:RunAsync({
 			program = "powershell",
-			args = { "-NoProfile", "-NonInteractive", "-Command", "exit [int]($env:OS -ne 'Windows_NT')" },
+			args = F.powershellArgs("exit [int]($env:OS -ne 'Windows_NT')"),
 			timeout = 20,
 		})
 		platform = if out.ok then "windows" else "linux"
@@ -161,7 +175,7 @@ local function run(process: any, script: string, env: { [string]: string }): (st
 	if F.platform(process) == "windows" then
 		spec = {
 			program = "powershell",
-			args = { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script },
+			args = F.powershellArgs(script),
 			env = env,
 			timeout = 20,
 		}
@@ -189,7 +203,7 @@ local function runStdin(process: any, script: string, env: { [string]: string },
 	if F.platform(process) == "windows" then
 		spec = {
 			program = "powershell",
-			args = { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script },
+			args = F.powershellArgs(script),
 			env = env,
 			stdin = input,
 			timeout = 30,

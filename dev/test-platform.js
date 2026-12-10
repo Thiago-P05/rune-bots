@@ -30,6 +30,15 @@ function freshPair() {
   return { F: require(AGENTFILE), W: require(WORKSPACE) };
 }
 
+// Decodes the script a PowerShell spec carries: specs use -EncodedCommand, so the
+// script travels as UTF-16LE base64 and assertions must decode it to read it.
+function psScript(spec) {
+  if (!spec || !Array.isArray(spec.args)) return "";
+  const at = spec.args.indexOf("-EncodedCommand");
+  const encoded = at >= 0 ? spec.args[at + 1] : "";
+  return typeof encoded === "string" ? Buffer.from(encoded, "base64").toString("utf16le") : "";
+}
+
 // RunAsync records every spec. `sh` is really executed, so the POSIX scripts and their file effects are tested;
 // PowerShell (and any other program) is stubbed. `responses` can force a program to fail.
 class FakeProcess {
@@ -58,9 +67,7 @@ class FakeProcess {
       return { ok: true, stdout: "", stderr: "", ...override };
     }
     const isProbe = spec.program === "powershell"
-      && spec.args.includes("-Command")
-      && typeof spec.args[3] === "string"
-      && spec.args[3].includes("$env:OS -ne 'Windows_NT'");
+      && psScript(spec).includes("$env:OS -ne 'Windows_NT'");
     if (isProbe && this.os !== undefined) {
       return { ok: this.os === "Windows_NT", stdout: "", stderr: "" };
     }
@@ -183,7 +190,8 @@ test("platform defaults to linux when powershell is unavailable", async () => {
   assert.equal(await F.platform(fake), "linux");
   assert.equal(fake.specs[0].program, "powershell"); // PowerShell-first, even on Linux
   assert.deepEqual(fake.specs[0].args, [
-    "-NoProfile", "-NonInteractive", "-Command", "exit [int]($env:OS -ne 'Windows_NT')",
+    "-NoProfile", "-NonInteractive", "-EncodedCommand",
+    Buffer.from("exit [int]($env:OS -ne 'Windows_NT')", "utf16le").toString("base64"),
   ]);
   assert.equal(fake.specs[0].timeout, 20);
   assert.equal(await F.platform(fake), "linux");
@@ -196,7 +204,7 @@ test("a running powershell on a non-Windows OS is classified as linux", async ()
   assert.equal(await F.platform(fake), "linux");
   assert.equal(fake.specs.length, 1);
   assert.equal(fake.specs[0].program, "powershell");
-  assert.ok(fake.specs[0].args[3].includes("$env:OS -ne 'Windows_NT'"));
+  assert.ok(psScript(fake.specs[0]).includes("$env:OS -ne 'Windows_NT'"));
 });
 
 test("the powershell probe still selects windows on Windows_NT", async () => {
@@ -548,7 +556,7 @@ test("ensure keeps the PowerShell backend on windows", async () => {
   const fake = new FakeProcess();
   assert.equal(await W.ensure(fake, "C:\\Bots"), undefined);
   assert.equal(fake.specs[0].program, "powershell");
-  assert.ok(fake.specs[0].args.some((arg) => arg.includes("New-Item")));
+  assert.ok(psScript(fake.specs[0]).includes("New-Item"));
 });
 
 test("saved POSIX root works with no App service before any async refresh", async () => {
@@ -559,7 +567,7 @@ test("saved POSIX root works with no App service before any async refresh", asyn
   await deps.startChat({ agentId: "alpha", name: "Alpha" });
 
   assert.equal(fake.specs[0].program, "powershell"); // probe still first, and classified linux
-  assert.ok(fake.specs[0].args[3].includes("$env:OS -ne 'Windows_NT'"));
+  assert.ok(psScript(fake.specs[0]).includes("$env:OS -ne 'Windows_NT'"));
   const mkdir = fake.specs.filter((spec) => spec.program === "sh" && spec.args[1] === 'mkdir -p "$BOT_DIR"');
   assert.ok(mkdir.length > 0, "the saved POSIX root must reach ensure, not workspace.badRoot");
   assert.equal(mkdir[0].env.BOT_DIR, saved + "/alpha"); // join used "/", not "\\"

@@ -33,7 +33,7 @@ async function run(process, script, env) {
   const spec = isWin()
     ? {
         program: "powershell",
-        args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script],
+        args: AgentFile.powershellArgs(script),
         env,
         timeout: 20,
       }
