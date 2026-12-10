@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.4 - 2026-12-10
+
+### Windows
+
+- **Fixed bot creation hanging forever on Windows:** the memory and agent-file writers were spawned as
+  `powershell -Command <script>`, and `powershell.exe` re-parses its own command line, so the double quotes
+  embedded in the writer scripts cut the script short and PowerShell waited on stdin forever. Scripts now
+  travel as UTF-16LE base64 via `-EncodedCommand` (`AgentFile.powershellArgs`), which carries no quotes at all.
+  `-ExecutionPolicy Bypass` is gone with `-Command`: execution policy does not apply to inline commands.
+  Thanks to @Thiago-P05 (#4).
+
 ## 0.7.3 - 2026-12-08
 
 ### Voice calls
