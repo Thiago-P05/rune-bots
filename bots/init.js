@@ -430,6 +430,11 @@ module.exports = plugin.defineWindow((ctx) => {
 		Workspace.setPlatform(await AgentFile.platform(process));
 		const saved = getPrefs().botsRoot;
 		let root = typeof saved === "string" ? Workspace.trim(saved) : "";
+		if (typeof AgentFile.isRemote === "function" && AgentFile.isRemote() && root !== "" && !Workspace.isAbsolute(root)) {
+			// A bots folder saved by local mode (e.g. a Windows path) is not a server
+			// path: fall through to the companion default root instead of failing.
+			root = "";
+		}
 		if (root === "") {
 			root = await Workspace.defaultRoot(process);
 			if (root === "") {
@@ -1281,6 +1286,10 @@ module.exports = plugin.defineWindow((ctx) => {
 			setPref("botsRoot", undefined);
 			toast.Show({ title: t("toast.saved"), variant: "success" });
 			return true;
+		}
+		if (typeof AgentFile.isRemote === "function" && AgentFile.isRemote() && (await AgentFile.platform(process)) === "linux" && !root.startsWith("/")) {
+			fail(t("workspace.badRoot"));
+			return false;
 		}
 		if (!Workspace.isAbsolute(root)) {
 			fail(t("workspace.badRoot"));
