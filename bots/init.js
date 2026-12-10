@@ -792,15 +792,29 @@ module.exports = plugin.defineWindow((ctx) => {
 		const adopting = adoptId !== "";
 		let existingAgent = null;
 		if (adopting) {
-			if (adoptId.length > 64 || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(adoptId) || all[adoptId] != null) {
+			if (adoptId.length > 64 || !/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(adoptId)) {
 				fail(t("new.adoptInvalid"));
 				return null;
 			}
+			if (all[adoptId] != null) {
+				fail(t("new.adoptAlreadyBot"));
+				return null;
+			}
 			// Resolved from the list already fetched above: the single-agent
-			// endpoint is not supported by every server version.
-			existingAgent = Model.listOf(json).find((a) => a != null && typeof a === "object" && a.id === adoptId) ?? null;
+			// endpoint is not supported by every server version, and some servers
+			// identify agents by name rather than id (match either, any case).
+			const wanted = adoptId.toLowerCase();
+			const listed = Model.listOf(json);
+			existingAgent =
+				(Array.isArray(listed) ? listed : []).find(
+					(a) =>
+						a != null &&
+						typeof a === "object" &&
+						((typeof a.id === "string" && a.id.toLowerCase() === wanted) ||
+							(typeof a.name === "string" && a.name.toLowerCase() === wanted)),
+				) ?? null;
 			if (existingAgent == null) {
-				fail(t("new.adoptInvalid"));
+				fail(t("new.adoptNotFound"));
 				return null;
 			}
 		}

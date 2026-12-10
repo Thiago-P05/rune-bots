@@ -104,6 +104,8 @@
   "new.title": "New bot",
   "new.agentId.placeholder": "Existing agent ID (optional, e.g. bot-carlos)",
   "new.adoptInvalid": "That agent does not exist on the server, or is already a bot.",
+  "new.adoptAlreadyBot": "That agent is already a bot.",
+  "new.adoptNotFound": "That agent is not on the connected server. Connect to the VPS OpenCode server first.",
   "new.description": "A persistent agent with its own avatar and one continuous chat.",
   "new.base": "Base",
   "new.base.build": "Build",
