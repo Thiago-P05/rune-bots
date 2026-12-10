@@ -389,5 +389,10 @@
   "template.import": "Import template",
   "template.exported": "Exported {{name}} as a shareable template.",
   "template.imported": "Imported {{name}} from template.",
-  "template.invalid": "Invalid bot template file."
+  "template.invalid": "Invalid bot template file.",
+  "settings.remote.title": "Bots server (remote)",
+  "settings.remote.description": "URL of the bots companion on your VPS (over an SSH tunnel or Tailscale). Bot agent and memory files are written there instead of on this computer. Leave empty for local files.",
+  "settings.remote.urlPlaceholder": "http://127.0.0.1:8789",
+  "settings.remote.token": "Token",
+  "settings.remote.save": "Save server settings"
 }

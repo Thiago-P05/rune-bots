@@ -1,0 +1,61 @@
+# bots-remote companion (optional, for a VPS-hosted OpenCode)
+
+Remote mode for the Bots plugin: the Rune UI stays on the desktop, but bot
+agent files, memory and workspaces are written on the machine that hosts the
+connected OpenCode server (your VPS), through this small companion.
+
+## Run it on the VPS
+
+Node 18+, zero dependencies. It writes under the same config dir the VPS
+OpenCode server reads (pass `BOTS_CONFIG_DIR` if your serve uses a different
+one).
+
+```sh
+TOKEN=$(openssl rand -hex 32)   # save it for the Rune setting below
+BOTS_REMOTE_TOKEN=$TOKEN node bots-remote-server.mjs
+```
+
+Loopback only by default (`127.0.0.1:8789`). Do not expose it directly:
+reach it through an SSH tunnel from the desktop that runs Rune:
+
+```powershell
+ssh -L 8789:127.0.0.1:8789 user@your-vps
+```
+
+## Configure Rune
+
+Settings > Bots > **Bots server (remote)**: URL `http://127.0.0.1:8789` and the
+same token, then save. Leave the URL empty to go back to local files.
+Creating a bot then writes its agent file, memory and workspace folder on the
+VPS, and its chat session is created by the connected server there; the sidebar,
+avatars and panel stay in Rune as usual.
+
+## Security
+
+- The token (header `x-bots-token`, compared in constant time) is the only auth
+  and travels in cleartext: loopback + SSH tunnel, or your own TLS termination.
+- Every path is confined to its base (agents, bots memory, knowledge, skills,
+  and workspaces under the server home) and symlinks/reparse points are
+  rejected, mirroring the local shell backends.
+- Env: `BOTS_REMOTE_TOKEN` (required), `BOTS_REMOTE_HOST`, `BOTS_REMOTE_PORT`,
+  `BOTS_HOME`, `BOTS_CONFIG_DIR`, `BOTS_ROOT` (default `$HOME/OpenCode Bots`),
+  
+## Scope of the MVP
+
+- Remote: bot write/remove (memory + agent file), knowledge read/write/remove,
+  bot skills, workspace ensure/default root. Knowledge import reads the picked
+  files on the desktop and uploads their contents; template export/import stay
+  local dialogs on the desktop.
+- JavaScript tree only (the tree this host loads); the Luau tree stays local.
+- If the tunnel is down, writes fail as unreachable and nothing is cached:
+  retry once the tunnel is back.
+
+## What stays on the desktop
+
+Remote mode moves bot files and the calls the plugin makes through the host server
+transport (`Chat.request`: agent list, session create/rename/move, prompts, automations,
+location). Reads the plugin does through the host Resource cache are still served by
+the desktop's embedded server, so a few settings views can show desktop-side data
+(skills catalog, model list and the session metadata those resources carry) while the
+bot itself lives on the VPS. Treat the VPS as the source of truth for agents, memory,
+workspaces and chats.
