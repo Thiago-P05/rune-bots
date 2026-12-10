@@ -216,6 +216,53 @@ async function remoteCall(method, path, body) {
 
 F.remoteCall = remoteCall;
 
+// One OpenCode API call proxied through the companion (POST /oc): the companion
+// forwards it to the serve process on the bot files' machine with that server's
+// own password, so the plugin's server calls land on the connected server's
+// machine instead of the desktop's embedded one. Returns null when remote mode
+// is off (the caller then falls back to the host server transport), otherwise a
+// { ok, status, json, text, error } shaped like the host response.
+F.remoteOpenCodeCall = async function remoteOpenCodeCall(method, path, body, timeout) {
+  if (!remote || !httpService) {
+    return null;
+  }
+  const spec = {
+    url: remote.url + "/oc",
+    method: "POST",
+    timeout: timeout != null ? timeout : 30,
+    headers: { "x-bots-token": remote.token },
+    json: { method, path, body: body != null ? body : null },
+  };
+  try {
+    const answer = await httpService.FetchAsync(spec);
+    const envelope = answer != null ? answer.json : null;
+    if (answer == null || envelope == null || typeof envelope.status !== "number") {
+      const reason =
+        (envelope != null && typeof envelope.error === "string" && envelope.error) ||
+        (answer != null ? String(answer.status) : "error");
+      return { ok: false, status: answer != null ? answer.status : 0, error: String(reason).slice(0, 200) };
+    }
+    const status = envelope.status;
+    const upstreamBody = envelope.body;
+    const ok = status >= 200 && status < 300;
+    return {
+      ok,
+      status,
+      json: upstreamBody != null && typeof upstreamBody === "object" ? upstreamBody : undefined,
+      text: typeof upstreamBody === "string" ? upstreamBody : undefined,
+      error: ok
+        ? undefined
+        : upstreamBody != null && typeof upstreamBody === "object" && typeof upstreamBody.error === "string"
+          ? upstreamBody.error
+          : upstreamBody != null && typeof upstreamBody === "object" && typeof upstreamBody.message === "string"
+            ? upstreamBody.message
+            : undefined,
+    };
+  } catch (e) {
+    return { ok: false, status: 0, error: String(e != null && e.message ? e.message : e).slice(0, 200) };
+  }
+};
+
 F.remoteInfo = async function remoteInfo() {
   if (!remote) return null;
   if (remoteInfoPromise == null) {

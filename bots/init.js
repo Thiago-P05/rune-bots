@@ -97,7 +97,7 @@ module.exports = plugin.defineWindow((ctx) => {
 		}
 	}
 
-	const deps = { server, toast, t, models, log: logCall };
+	const deps = { server, toast, t, models, log: logCall, remoteChat: (method, path, body, timeout) => AgentFile.remoteOpenCodeCall(method, path, body, timeout) };
 	// The optional call feature (call/): created below, after every helper it needs exists.
 	let call = null;
 	const bots = store.Value("bots", {});
