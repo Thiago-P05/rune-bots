@@ -326,7 +326,80 @@ module.exports = plugin.defineWindow((ctx) => {
 		changed.Fire();
 	}
 
+	// The key of the listed server that hosts remote bots: exact endpoint match
+	// with the companion's reported OpenCode URL when possible, else the port,
+	// else the only non-local server listed. Null when ambiguous or unavailable.
+	async function remoteServerKey() {
+		let servers;
+		try {
+			servers = ctx.GetService("Servers");
+		} catch (e) {
+			return null;
+		}
+		if (!servers || typeof servers.List !== "function") {
+			return null;
+		}
+		const entries = servers.List() || [];
+		const info = typeof AgentFile.remoteInfo === "function" ? await AgentFile.remoteInfo() : null;
+		const wanted = info != null && typeof info.openCodeUrl === "string" ? info.openCodeUrl.replace(/\/+$/, "") : "";
+		if (wanted !== "" && typeof servers.Endpoint === "function") {
+			const endpointOf = (key) => {
+				try {
+					const ep = servers.Endpoint(key);
+					return ep != null && typeof ep.url === "string" ? ep.url.replace(/\/+$/, "") : "";
+				} catch (e) {
+					return "";
+				}
+			};
+			const byUrl = entries.filter((e) => endpointOf(e.key) === wanted);
+			if (byUrl.length === 1) {
+				return byUrl[0].key;
+			}
+			const port = (wanted.match(/:(\d+)\/?$/) || [])[1];
+			if (port) {
+				const byPort = entries.filter((e) => endpointOf(e.key).endsWith(":" + port));
+				if (byPort.length === 1) {
+					return byPort[0].key;
+				}
+			}
+		}
+		const remotes = entries.filter((e) => e != null && e.isLocal !== true);
+		return remotes.length === 1 ? remotes[0].key : null;
+	}
+
+	// A bot's chat lives on its own server: switching the window to that server
+	// before opening the tab is what makes the click land in the chat instead of
+	// on a "session not found on this server" tab. No-op without a known key.
+	async function connectBotServer(bot) {
+		let servers;
+		try {
+			servers = ctx.GetService("Servers");
+		} catch (e) {
+			return;
+		}
+		if (!servers || typeof servers.Connect !== "function" || typeof servers.Current !== "function") {
+			return;
+		}
+		let key = typeof bot.serverKey === "string" && bot.serverKey !== "" ? bot.serverKey : null;
+		if (key == null) {
+			if (!(typeof AgentFile.isRemote === "function" && AgentFile.isRemote())) {
+				return;
+			}
+			key = await remoteServerKey();
+			if (key != null && getBots()[bot.id] != null) {
+				updateBot(bot.id, { serverKey: key });
+			}
+		}
+		if (key == null || servers.Current() === key) {
+			return;
+		}
+		try {
+			servers.Connect(key);
+		} catch (e) {}
+	}
+
 	async function openChat(bot) {
+		await connectBotServer(bot);
 		rememberBot(bot.id);
 		if (bot.sessionId == null) {
 			if (starting[bot.id] === true) {
@@ -496,6 +569,7 @@ module.exports = plugin.defineWindow((ctx) => {
 	}
 
 	async function startChat(bot) {
+		await connectBotServer(bot);
 		const [directory, folderErr] = await prepareFolder(bot.agentId, bot.name, bot.directory);
 		if (folderErr != null || directory == null) {
 			toast.Show({ title: t("toast.error"), description: folderErr ?? t("workspace.notRegistered"), variant: "error" });
@@ -810,6 +884,12 @@ module.exports = plugin.defineWindow((ctx) => {
 			routineMeta: spec.routineMeta ?? {},
 			createdAt: spec.createdAt ?? Model.now(),
 		};
+		if (typeof AgentFile.isRemote === "function" && AgentFile.isRemote()) {
+			const key = await remoteServerKey();
+			if (key != null) {
+				bot.serverKey = key;
+			}
+		}
 		const writeErr = await writeBot(id, bot);
 		if (writeErr != null) {
 			fail(writeErr);
