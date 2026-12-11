@@ -14,6 +14,7 @@ let base = '';
 let child = null;
 let upstream = null;
 let upstreamAuth = '';
+let upstreamPath = '';
 
 const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
 function call(method, p, body, token) {
@@ -25,6 +26,7 @@ function call(method, p, body, token) {
 before(async () => {
   upstream = http.createServer((req, res) => {
     upstreamAuth = req.headers.authorization || '';
+    upstreamPath = req.url || '';
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ data: [{ id: 'bot-carlos', name: 'Bot-carlos' }] }));
   });
@@ -127,6 +129,29 @@ test('oc proxy envelopes the upstream status/body and injects serve auth', async
   assert.equal(toolRun.status, 403);
   const okSession = await call('POST', '/oc', { method: 'POST', path: '/api/session' });
   assert.equal(okSession.status, 200);
+});
+
+test('oc proxy refuses paths the URL parser would rewrite past the allowlist', async () => {
+  const sneaky = [
+    ['POST', '/api/experimental/automation/../tool'],
+    ['POST', '/api/experimental/automation/%2e%2e/anything'],
+    ['POST', '/api/experimental/automation/./run'],
+    ['POST', '/api/session/../prompt'],
+    ['PATCH', '/api/session/..'],
+    ['GET', '/api/agent/..'],
+    ['GET', '/api/agent/x\\..\\..\\mcp'],
+    ['GET', '/api/agent/%2Fmcp'],
+    ['GET', '/\\evil.example/api/agent'],
+  ];
+  for (const [method, p] of sneaky) {
+    upstreamPath = '';
+    const r = await call('POST', '/oc', { method, path: p });
+    assert.equal(r.status, 400, method + ' ' + p);
+    assert.equal(upstreamPath, '', 'must not reach OpenCode: ' + method + ' ' + p);
+  }
+  const ok = await call('POST', '/oc', { method: 'GET', path: '/api/location?directory=/srv/bots' });
+  assert.equal(ok.status, 200);
+  assert.equal(upstreamPath, '/api/location?directory=/srv/bots');
 });
 
 test('unknown route is 404 and bad token on POST is 401', async () => {

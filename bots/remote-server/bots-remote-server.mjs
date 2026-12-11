@@ -265,16 +265,31 @@ function ocAllowed(method, pathname) {
   return OC_ALLOW.some((entry) => entry.method === method && entry.re.test(pathname));
 }
 
+// The path exactly as it will reach OpenCode, or null. The URL parser (and so
+// fetch) resolves "." / ".." segments, "%2e" and backslashes, so a path like
+// /api/experimental/automation/../tool would pass the allowlist and land on
+// another endpoint. Anything the parser would rewrite is refused instead, and
+// percent-escapes are refused in the path (ids never need them).
+function ocTarget(p) {
+  if (typeof p !== 'string' || !p.startsWith('/') || p.startsWith('//')) return null;
+  const raw = p.split(/[?#]/)[0];
+  if (raw.includes('%')) return null;
+  let u;
+  try { u = new URL(p, 'http://opencode.invalid'); } catch { return null; }
+  if (u.origin !== 'http://opencode.invalid' || u.pathname !== raw) return null;
+  return { pathname: u.pathname, search: u.search };
+}
+
 // Proxies one allowlisted OpenCode call to the local serve process. The serve
 // password (if any) stays on this machine: the plugin only sends the companion
 // token, never the serve password.
 async function handleOc(body, finish) {
   const method = String(body.method || 'GET').toUpperCase();
-  const p = typeof body.path === 'string' ? body.path : '';
-  const pathname = p.split('?')[0];
-  if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method) || !p.startsWith('/') || p.startsWith('//')) {
+  const target = ocTarget(body.path);
+  if (!['GET', 'POST', 'PATCH', 'DELETE'].includes(method) || target == null) {
     return finish(400, { error: 'bad proxy request' });
   }
+  const pathname = target.pathname;
   if (!ocAllowed(method, pathname)) {
     return finish(403, { error: 'path not allowed: ' + method + ' ' + pathname });
   }
@@ -286,7 +301,7 @@ async function handleOc(body, finish) {
   const hasBody = body.body != null && method !== 'GET';
   if (hasBody) headers['content-type'] = 'application/json';
   try {
-    const upstream = await fetch(OPENCODE_URL.replace(/\/+$/, '') + p, {
+    const upstream = await fetch(OPENCODE_URL.replace(/\/+$/, '') + pathname + target.search, {
       method,
       headers,
       body: hasBody ? JSON.stringify(body.body) : undefined,

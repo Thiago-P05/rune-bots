@@ -1,4 +1,8 @@
-# bots-remote companion (optional, for a VPS-hosted OpenCode)
+# bots-remote companion (experimental, for a VPS-hosted OpenCode)
+
+> **Experimental.** Remote mode is off unless you set a URL in Settings > Bots,
+> and it is meant for people who run their own OpenCode server on a VPS. Local
+> mode is the supported path for everyone else.
 
 Remote mode for the Bots plugin: the Rune UI stays on the desktop, but bot
 agent files, memory and workspaces are written on the machine that hosts the
@@ -22,6 +26,14 @@ reach it through an SSH tunnel from the desktop that runs Rune:
 ssh -L 8789:127.0.0.1:8789 user@your-vps
 ```
 
+### Or over Tailscale
+
+If the desktop and the VPS already share a tailnet, bind the companion to the
+VPS Tailscale IP instead (`BOTS_REMOTE_HOST=100.x.x.x`) and use
+`http://100.x.x.x:8789` as the URL in Rune. The token is still required. Never
+publish this port with Tailscale Funnel, and if a host firewall is in the way,
+open the port on the `tailscale0` interface only.
+
 ## Configure Rune
 
 Settings > Bots > **Bots server (remote)**: URL `http://127.0.0.1:8789` and the
@@ -32,16 +44,24 @@ avatars and panel stay in Rune as usual.
 
 ## Security
 
-- The token (header `x-bots-token`, compared in constant time) is the only auth
-  and travels in cleartext: loopback + SSH tunnel, or your own TLS termination.
+- **Guard the token like an SSH key.** It is the only auth (header
+  `x-bots-token`, compared in constant time) and it can write agent files and
+  prompt sessions, so whoever holds it can drive the bots' agents and their
+  tools on the VPS. It travels in cleartext: keep it on loopback + SSH tunnel,
+  a tailnet, or your own TLS termination.
+- Rune stores the URL and token in the plugin prefs and shows the token in
+  plain text in Settings > Bots.
+- `POST /oc` only forwards an allowlist of the OpenCode calls the plugin makes;
+  anything else is 403. Paths the URL parser would rewrite (`.`/`..` segments,
+  backslashes, percent-escapes) are refused with 400 before the allowlist runs.
 - Every path is confined to its base (agents, bots memory, knowledge, skills,
   and workspaces under the server home) and symlinks/reparse points are
   rejected, mirroring the local shell backends.
 - Env: `BOTS_REMOTE_TOKEN` (required), `BOTS_REMOTE_HOST`, `BOTS_REMOTE_PORT`,
   `BOTS_OPENCODE_URL` (local serve URL for the proxy) and
   `BOTS_OPENCODE_PASSWORD` (its password, never sent to the desktop),
-  `BOTS_HOME`, `BOTS_CONFIG_DIR`, `BOTS_ROOT` (default `$HOME/OpenCode Bots`),
-  
+  `BOTS_HOME`, `BOTS_CONFIG_DIR` and `BOTS_ROOT` (default `$HOME/OpenCode Bots`).
+
 ## Scope of the MVP
 
 - Remote: bot write/remove (memory + agent file), knowledge read/write/remove,

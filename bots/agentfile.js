@@ -263,8 +263,6 @@ F.remoteOpenCodeCall = async function remoteOpenCodeCall(method, path, body, tim
   }
 };
 
-
-
 F.remoteInfo = async function remoteInfo() {
   if (!remote) return null;
   if (remoteInfoPromise == null) {
