@@ -1489,7 +1489,7 @@ function callButton(view, bot) {
       w: CALL_W,
       h: CALL_H,
       radius: 18,
-      bg: "surface-2",
+      fill: "surface-2",
       border: "border-weak",
       clip: true,
       hover: "surface-hover",
